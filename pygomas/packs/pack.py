@@ -2,7 +2,7 @@ import json
 
 from loguru import logger
 from spade.agent import Agent
-from spade.behaviour import OneShotBehaviour, CyclicBehaviour
+from pygomas.behaviours import OneShotBehaviour, CyclicBehaviour
 from spade.message import Message
 from spade.template import Template
 

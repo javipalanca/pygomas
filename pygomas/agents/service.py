@@ -2,7 +2,7 @@ import json
 
 from loguru import logger
 from spade.agent import Agent
-from spade.behaviour import CyclicBehaviour
+from pygomas.behaviours import CyclicBehaviour
 from spade.template import Template
 
 from pygomas.agents.agent import LONG_RECEIVE_WAIT

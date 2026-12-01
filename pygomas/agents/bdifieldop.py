@@ -1,7 +1,7 @@
 import random
 
 from loguru import logger
-from spade.behaviour import OneShotBehaviour
+from pygomas.behaviours import OneShotBehaviour
 
 from pygomas.config import POWER_UNIT
 from pygomas.ontology import Service

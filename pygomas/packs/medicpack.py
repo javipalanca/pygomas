@@ -2,7 +2,7 @@ import asyncio
 import json
 from datetime import datetime, timedelta
 
-from spade.behaviour import TimeoutBehaviour
+from pygomas.behaviours import TimeoutBehaviour
 from spade.message import Message
 
 from pygomas.ontology import Action, Performative, Belief

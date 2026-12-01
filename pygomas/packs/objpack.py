@@ -1,7 +1,7 @@
 import json
 
 from loguru import logger
-from spade.behaviour import CyclicBehaviour
+from pygomas.behaviours import CyclicBehaviour
 from spade.template import Template
 
 from pygomas.config import TEAM_AXIS

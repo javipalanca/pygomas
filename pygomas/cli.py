@@ -142,6 +142,13 @@ def cli():
     type=int,
 )
 @click.option(
+    "--stats-file",
+    default="pygomas_stats.txt",
+    help="File where the end-of-game statistics are written (default=pygomas_stats.txt, "
+    "relative to the current directory).",
+    type=click.Path(dir_okay=False),
+)
+@click.option(
     "--embedded-xmpp-server",
     is_flag=True,
     default=False,
@@ -165,6 +172,7 @@ def manager(
     match_time,
     fps,
     port,
+    stats_file,
     embedded_xmpp_server,
     verbose,
 ):
@@ -192,6 +200,7 @@ def manager(
         match_time=match_time,
         fps=fps,
         port=port,
+        stats_file=stats_file,
     )
 
     async def main(agent):

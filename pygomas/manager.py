@@ -1,5 +1,6 @@
 import asyncio
 import datetime
+import os
 import json
 import math
 import random
@@ -9,7 +10,7 @@ import traceback
 import spade
 from loguru import logger
 from spade.agent import Agent
-from spade.behaviour import (
+from pygomas.behaviours import (
     OneShotBehaviour,
     PeriodicBehaviour,
     CyclicBehaviour,
@@ -97,6 +98,7 @@ class Manager(AbstractAgent, Agent):
             service_jid="cservice@localhost",
             service_passwd="secret",
             port=8001,
+            stats_file="pygomas_stats.txt",
     ):
 
         AbstractAgent.__init__(self, name, service_jid=service_jid)
@@ -108,6 +110,7 @@ class Manager(AbstractAgent, Agent):
         self.match_time = match_time
         self.map_name = str(map_name)
         self.port = port
+        self.stats_file = stats_file
         self.config = Config(data_path=map_path)
         self.number_of_agents = 0
         self.agents = {}
@@ -974,11 +977,13 @@ class Manager(AbstractAgent, Agent):
         )
 
         try:
-            fw = open("pygomas_stats.txt", "w+")
-
-            fw.write(self.game_statistic.dumps(winner_team))
-
-            fw.close()
-
+            folder = os.path.dirname(self.stats_file)
+            if folder:
+                os.makedirs(folder, exist_ok=True)
+            with open(self.stats_file, "w") as fw:
+                fw.write(self.game_statistic.dumps(winner_team))
+            logger.success(
+                "Statistics written to {}".format(os.path.abspath(self.stats_file))
+            )
         except Exception as e:
             logger.exception("COULD NOT WRITE STATISTICS TO FILE: {}".format(e))

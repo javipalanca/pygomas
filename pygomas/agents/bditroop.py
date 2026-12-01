@@ -5,12 +5,14 @@ from collections import deque
 import agentspeak as asp
 from loguru import logger
 from numpy import arctan2, cos, sin
-from spade.behaviour import OneShotBehaviour, PeriodicBehaviour, CyclicBehaviour
+from pygomas.behaviours import OneShotBehaviour, PeriodicBehaviour, CyclicBehaviour
 from spade.message import Message
 from spade.template import Template
 from spade_bdi.bdi import BDIAgent
+from spade_bdi.bdi_behaviour import BDIBehaviour
 
 from pygomas.algorithms.jps import JPSAlgorithm
+from pygomas.behaviours import ResilientBDIBehaviour
 from pygomas.config import (
     Config,
     MIN_POWER,
@@ -121,6 +123,13 @@ class BDITroop(AbstractAgent, BDIAgent):
 
         # Destination Queue
         self.destinations = deque()
+
+    def add_behaviour(self, behaviour, template=None):
+        # BDIAgent always creates a plain BDIBehaviour, which dies on the first plan failure
+        # (e.g. a test goal with no match in the student's ASL). Use the resilient one.
+        if type(behaviour) is BDIBehaviour:
+            behaviour = ResilientBDIBehaviour()
+        super().add_behaviour(behaviour, template)
 
     def add_custom_actions(self, actions):
         @actions.add_function(".create_control_points", (tuple, float, int))
