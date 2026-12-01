@@ -83,9 +83,9 @@ class RegisterServiceBehaviour(CyclicBehaviour):
         msg = await self.receive(timeout=LONG_RECEIVE_WAIT)
         if msg:
             logger.info(
-                "Register Service {} for {}.".format(msg.body, msg.sender.bare())
+                "Register Service {} for {}.".format(msg.body, msg.sender.bare)
             )
-            self.agent.register_service(json.loads(msg.body), str(msg.sender.bare()))
+            self.agent.register_service(json.loads(msg.body), str(msg.sender.bare))
 
 
 class DeregisterServiceBehaviour(CyclicBehaviour):
@@ -93,17 +93,17 @@ class DeregisterServiceBehaviour(CyclicBehaviour):
         msg = await self.receive(timeout=LONG_RECEIVE_WAIT)
         if msg:
             logger.info(
-                "Deregister Service {} for {}.".format(msg.body, msg.sender.bare())
+                "Deregister Service {} for {}.".format(msg.body, msg.sender.bare)
             )
-            self.agent.deregister_service(json.loads(msg.body), str(msg.sender.bare()))
+            self.agent.deregister_service(json.loads(msg.body), str(msg.sender.bare))
 
 
 class DeregisterAgentBehaviour(CyclicBehaviour):
     async def run(self):
         msg = await self.receive(timeout=LONG_RECEIVE_WAIT)
         if msg:
-            self.agent.deregister_agent(str(msg.sender.bare()))
-            logger.info("Agent {} deregistered".format(msg.sender.bare()))
+            self.agent.deregister_agent(str(msg.sender.bare))
+            logger.info("Agent {} deregistered".format(msg.sender.bare))
 
 
 class GetServiceBehaviour(CyclicBehaviour):

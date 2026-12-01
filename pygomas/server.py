@@ -49,12 +49,30 @@ class Server(object):
         logger.info("Render Server started: {}".format(self.server))
 
     async def stop(self):
-        await self.server.stop()
+        """Stop listening and close every render connection."""
+        if self.server is None:
+            return
+        self.server.close()
+        for task, (_, writer, _) in list(self.clients.items()):
+            task.cancel()
+            writer.close()
         await self.server.wait_closed()
+        self.server = None
+
+    async def broadcast(self, msg_type, msg, only_ready=True):
+        """Send a message to every connected render and flush it."""
+        for task, (_, writer, ready) in list(self.clients.items()):
+            if only_ready and not ready:
+                continue
+            self.send_msg_to_render_engine(task, msg_type, msg)
+            try:
+                await writer.drain()
+            except Exception as e:
+                logger.warning("Could not flush message to render: {}".format(e))
 
     def accept_client(self, client_reader, client_writer):
         logger.info("New render connection")
-        task = asyncio.Task(self.handle_client(client_reader, client_writer))
+        task = asyncio.create_task(self.handle_client(client_reader, client_writer))
         self.clients[task] = (client_reader, client_writer, False)
 
         def client_done(task_):
@@ -85,9 +103,12 @@ class Server(object):
             logger.error(str(e))
 
         while True:
-            size_of_msg = await reader.read(4)
-            if not size_of_msg:
-                continue
+            try:
+                size_of_msg = await reader.readexactly(4)
+            except (asyncio.IncompleteReadError, ConnectionError):
+                # EOF: the render went away. (Looping on b"" here used to spin forever.)
+                logger.info("Render closed the connection")
+                return
             size_of_msg = struct.unpack(">I", size_of_msg)[0]
             logger.debug("Got size " + str(size_of_msg))
 

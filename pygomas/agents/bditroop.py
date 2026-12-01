@@ -145,7 +145,7 @@ class BDITroop(AbstractAgent, BDIAgent):
             control_points = random.sample(possible_positions, n)
 
             logger.info(
-                "[{}] Control points: {}".format(self.jid.localpart, control_points)
+                "[{}] Control points: {}".format(self.jid.local, control_points)
             )
             return tuple(control_points)
 
@@ -212,7 +212,7 @@ class BDITroop(AbstractAgent, BDIAgent):
                     self.movement.destination.y = self.movement.position.y
                     self.movement.destination.z = self.movement.position.z
             else:
-                logger.warning(f"[{self.jid.localpart}] goto: can't walk to {end}")
+                logger.warning(f"[{self.jid.local}] goto: can't walk to {end}")
             yield
 
         @actions.add(".shoot", 2)

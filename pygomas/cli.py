@@ -24,9 +24,11 @@ from pygomas.agents.bdimedic import BDIMedic
 from pygomas.agents.bdisoldier import BDISoldier
 from .manager import Manager
 
+EMBEDDED_XMPP_DOMAIN = "localhost"
+
 help_config = json.dumps(
     {
-        "host": "127.0.0.1",
+        "host": "localhost",
         "manager": "cmanager",
         "service": "cservice",
         "axis": [
@@ -84,8 +86,8 @@ def cli():
 @click.option(
     "-j",
     "--jid",
-    default="cmanager@127.0.0.1",
-    help="XMPP manager's JID (default=cmanager@127.0.0.1).",
+    default="cmanager@localhost",
+    help="XMPP manager's JID (default=cmanager@localhost).",
 )
 @click.option(
     "-p", "--password", default="secret", help="Manager's password (default=secret)."
@@ -110,8 +112,8 @@ def cli():
 @click.option(
     "-sj",
     "--service-jid",
-    default="cservice@127.0.0.1",
-    help="XMPP Service agent's JID (default=cservice@127.0.0.1).",
+    default="cservice@localhost",
+    help="XMPP Service agent's JID (default=cservice@localhost).",
 )
 @click.option(
     "-sp",
@@ -139,6 +141,13 @@ def cli():
     type=int,
 )
 @click.option(
+    "--embedded-xmpp-server",
+    is_flag=True,
+    default=False,
+    help="Start SPADE's embedded XMPP server (domain 'localhost') in this process. "
+    "All JIDs must then be '<name>@localhost'.",
+)
+@click.option(
     "-v",
     "--verbose",
     count=True,
@@ -155,10 +164,19 @@ def manager(
     match_time,
     fps,
     port,
+    embedded_xmpp_server,
     verbose,
 ):
     """Run the manager which controls the game."""
     click.echo("Running manager agent {}".format(jid))
+
+    if embedded_xmpp_server:
+        for _jid in (jid, service_jid):
+            if _jid.split("@")[-1] != EMBEDDED_XMPP_DOMAIN:
+                raise click.BadParameter(
+                    f"'{_jid}': the embedded XMPP server only serves "
+                    f"'@{EMBEDDED_XMPP_DOMAIN}' JIDs."
+                )
 
     set_verbosity(verbose)
 
@@ -176,9 +194,13 @@ def manager(
     )
 
     async def main(agent):
+        if embedded_xmpp_server:
+            # SPADE removes every loguru sink when it starts its embedded server.
+            set_verbosity(verbose)
         await agent.start()
+        await spade.wait_until_finished(agent)
 
-    spade.run(main(manager_agent))
+    spade.run(main(manager_agent), embedded_xmpp_server=embedded_xmpp_server)
 
     return 0
 
@@ -220,7 +242,7 @@ def run(game, map_path, verbose):
         return -1
 
     default = {
-        "host": "127.0.0.1",
+        "host": "localhost",
         "manager": "cmanager",
         "service": "cservice",
         "axis": [],
@@ -377,6 +399,8 @@ def help(ctx, subcommand):
 async def run_agents(troops):
     coros = [agent.start(auto_register=True) for agent in troops]
     await asyncio.gather(*coros)
+    # spade.run() stops every agent as soon as this coroutine returns.
+    await spade.wait_until_finished(troops)
 
 
 def load_class(class_path):
@@ -401,24 +425,32 @@ def load_class(class_path):
 def set_verbosity(verbose):
     logger.remove()
     if verbose == 0:
-        logger.add(sys.stderr, level="SUCCESS")
+        level = "SUCCESS"
     elif verbose == 1:
-        logger.add(sys.stderr, level="INFO")
+        level = "INFO"
     else:
-        logger.add(sys.stderr, level="TRACE")
+        level = "TRACE"
 
+    def _filter(record):
+        # The embedded XMPP server (pyjabber) also logs through loguru.
+        name = record["name"] or ""
+        return verbose > 3 or not name.startswith("pyjabber")
+
+    logger.add(sys.stderr, level=level, filter=_filter)
+
+    # SPADE 4 uses the "SPADE" and "spade.*" loggers; slixmpp replaced aioxmpp.
     logging.getLogger("aiohttp").setLevel(logging.WARNING)
-    logging.getLogger("aioopenssl").setLevel(logging.WARNING)
-    logging.getLogger("aiosasl").setLevel(logging.WARNING)
     logging.getLogger("asyncio").setLevel(logging.WARNING)
+    logging.getLogger("SPADE").setLevel(logging.WARNING)
     logging.getLogger("spade").setLevel(logging.WARNING)
+    logging.getLogger("slixmpp").setLevel(logging.WARNING)
     if verbose > 2:
+        logging.getLogger("SPADE").setLevel(logging.INFO)
         logging.getLogger("spade").setLevel(logging.INFO)
     if verbose > 3:
-        logging.getLogger("aioxmpp").setLevel(logging.INFO)
+        logging.getLogger("SPADE").setLevel(logging.DEBUG)
         logging.getLogger("spade").setLevel(logging.DEBUG)
-    else:
-        logging.getLogger("aioxmpp").setLevel(logging.WARNING)
+        logging.getLogger("slixmpp").setLevel(logging.INFO)
 
 
 if __name__ == "__main__":

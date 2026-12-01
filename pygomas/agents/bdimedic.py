@@ -51,7 +51,7 @@ class BDIMedic(BDITroop):
         while self.perform_medic_action():
             BDIMedic.packs_delivered += 1
             name = "medicpack_{}_{}@{}".format(
-                self.jid.localpart, BDIMedic.packs_delivered, self.jid.domain
+                self.jid.local, BDIMedic.packs_delivered, self.jid.domain
             )
             x = self.movement.position.x + random.random() * BDIMedic.medic_pack_offset
             z = self.movement.position.z + random.random() * BDIMedic.medic_pack_offset

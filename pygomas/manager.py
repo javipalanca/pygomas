@@ -118,14 +118,17 @@ class Manager(AbstractAgent, Agent):
         self.render_server = Server(map_name=self.map_name, port=self.port)
         self.din_objects = dict()
         self.map = TerrainMap()
+        self.game_finished = False
 
     async def stop(self):
-        del self.render_server
-        self.render_server = None
-        coro1 = self.objective_agent.stop()
-        coro2 = self.service_agent.stop()
-        coro3 = super().stop()
-        await asyncio.gather(coro1, coro2, coro3)
+        if self.render_server is not None:
+            await self.render_server.stop()
+            self.render_server = None
+        coros = [super().stop()]
+        for agent in (self.objective_agent, self.service_agent):
+            if agent is not None:
+                coros.append(agent.stop())
+        await asyncio.gather(*coros)
 
     async def setup(self):
         class InitBehaviour(OneShotBehaviour):
@@ -222,7 +225,7 @@ class Manager(AbstractAgent, Agent):
                 if (
                         self.agent.render_server
                         and len(self.agent.render_server.get_connections()) != 0
-                        and all([[a.is_updated for a in self.agent.agents.values()]])
+                        and all(a.is_updated for a in self.agent.agents.values())
                         and len(self.agent.agents) == self.agent.number_of_agents
                 ):
 
@@ -288,6 +291,10 @@ class Manager(AbstractAgent, Agent):
                     if msg:
                         content = json.loads(msg.body)
                         id_agent = content[Belief.NAME]
+                        if id_agent not in self.agent.agents:
+                            # Troops start reporting before their INIT is processed.
+                            logger.debug("DATA from unregistered agent {}".format(id_agent))
+                            return
 
                         self.agent.agents[id_agent].locate.position.x = int(content[Action.X])
                         self.agent.agents[id_agent].locate.position.y = int(content[Action.Y])
@@ -918,6 +925,10 @@ class Manager(AbstractAgent, Agent):
         logger.info("Manager: Sending Objective notification to agents")
 
     async def inform_game_finished(self, winner_team, behaviour):
+        if self.game_finished:
+            # Several behaviours (timeout, all allied dead, flag returned) may end the game.
+            return
+        self.game_finished = True
 
         for agent in self.agents.values():
             msg = Message()
@@ -925,12 +936,8 @@ class Manager(AbstractAgent, Agent):
             msg.body = "GAME FINISHED!! Winner Team: " + str(winner_team)
             msg.to = agent.jid
             await behaviour.send(msg)
-        for st in self.render_server.get_connections():
-            try:
-                # st.send_msg_to_render_engine(TCP_COM, "FINISH " + " GAME FINISHED!! Winner Team: " + str(winner_team))
-                st.send_msg_to_render_engine(TCP.COM, Msg.QUIT)
-            except:
-                pass
+        if self.render_server is not None:
+            await self.render_server.broadcast(TCP.COM, Msg.QUIT)
 
         self.print_statistics(winner_team)
 
@@ -943,7 +950,10 @@ class Manager(AbstractAgent, Agent):
         allied_health = 0
         axis_health = 0
 
-        self.game_statistic.match_duration = time.time() - self.match_init
+        # match_init is 0 if the game ended before every troop joined.
+        self.game_statistic.match_duration = (
+            time.time() - self.match_init if self.match_init else 0.0
+        )
         logger.info("Match took {} seconds".format(self.game_statistic.match_duration))
 
         for agent in self.agents.values():

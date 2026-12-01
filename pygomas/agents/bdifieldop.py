@@ -51,7 +51,7 @@ class BDIFieldOp(BDITroop):
         while self.perform_ammo_action():
             BDIFieldOp.packs_delivered += 1
             name = "ammopack_{}_{}@{}".format(
-                self.jid.localpart, BDIFieldOp.packs_delivered, self.jid.domain
+                self.jid.local, BDIFieldOp.packs_delivered, self.jid.domain
             )
             x = self.movement.position.x + random.random() * BDIFieldOp.ammo_pack_offset
             z = self.movement.position.z + random.random() * BDIFieldOp.ammo_pack_offset
