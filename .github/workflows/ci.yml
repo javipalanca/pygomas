@@ -13,8 +13,10 @@ jobs:
       - uses: astral-sh/setup-uv@v6
         with:
           enable-cache: true
+          python-version: "3.13"
       - run: uv lock --check
-      - run: uv run ruff check pygomas tests
+      # Only the dev tools are needed (pygame has no wheels for every Python).
+      - run: uv run --locked --only-group dev ruff check pygomas tests
 
   test:
     runs-on: ${{ matrix.os }}
