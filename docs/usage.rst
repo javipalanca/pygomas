@@ -360,7 +360,7 @@ is based on can be installed in any of them.
 
 The main steps for installing pyGOMAS are:
 
-1. Install Python (3.10 or newer) and pyGOMAS,
+1. Install Python (3.10 to 3.13) and pyGOMAS,
 2. Run (or reuse) a XMPP server, and
 3. Download the Unity render (this is optional).
 
@@ -370,7 +370,7 @@ The next subsections describe each step, and then a final one explains how to ru
 Install pyGOMAS
 ~~~~~~~~~~~~~~~
 
-pyGOMAS requires **Python 3.10 or newer** and is based on SPADE 4. We recommend installing it
+pyGOMAS requires **Python 3.10 to 3.13** and is based on SPADE 4. We recommend installing it
 inside a virtual environment. Any of the following options works on Windows, Linux and MacOS.
 
 A. With `uv <https://docs.astral.sh/uv/>`_ (recommended)::

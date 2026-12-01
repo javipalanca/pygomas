@@ -21,7 +21,7 @@ A python capture the flag Game Oriented Multiagent System.
 
 * Free software: GNU General Public License v3
 * Documentation: https://pygomas.readthedocs.io
-* Requires Python 3.10+ and SPADE 4
+* Requires Python 3.10 to 3.13 and SPADE 4
 
 
 Features

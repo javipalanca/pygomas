@@ -9,6 +9,7 @@ import sys
 import traceback
 
 import pygame
+import pygame.gfxdraw  # submodule is not loaded by "import pygame"
 
 objective_x = -1
 objective_y = -1

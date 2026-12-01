@@ -8,7 +8,7 @@ Installation
 Stable release
 --------------
 
-pygomas requires Python 3.10 or newer. To install it as a command line tool with
+pygomas requires Python 3.10 to 3.13. To install it as a command line tool with
 `uv`_ (it also exposes SPADE's ``spade`` command, used to run a XMPP server):
 
 .. code-block:: console

@@ -15,6 +15,7 @@ from itertools import cycle
 
 import msgpack
 import pygame
+import pygame.gfxdraw  # submodule is not loaded by "import pygame"
 from loguru import logger
 from pygame.rect import Rect
 

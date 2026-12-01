@@ -22,7 +22,7 @@ classifiers = [
     "Topic :: Games/Entertainment",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
-requires-python = ">=3.10"
+requires-python = ">=3.10,<3.14"  # spade 4.1.4 declares <=3.14, which pip reads as 3.14.0 only
 dependencies = [
     "spade>=4.1.4,<5",
     "spade_bdi>=0.3.4",
@@ -30,7 +30,7 @@ dependencies = [
     "numpy>=1.26",
     "loguru>=0.7",
     "click>=8.1",
-    "pygame>=2.6",
+    "pygame-ce>=2.5.6",
     "msgpack>=1.0",
     "strenum>=0.4.15; python_version < '3.11'",
     "windows-curses>=2.3; sys_platform == 'win32'",
