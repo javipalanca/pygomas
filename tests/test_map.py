@@ -47,14 +47,52 @@ def test_flag_is_reachable_from_both_bases(name):
     goal = (int(terrain.get_target_x()), int(terrain.get_target_z()))
     assert terrain.can_walk(*goal)
     for base in (terrain.allied_base, terrain.axis_base):
-        # Cells next to a wall are obstacles in cost_terrain (see MEMORY.md: spawn corner bug),
-        # so start from the first cell that the path finder considers walkable.
+        # First walkable cell of the base: usually a corner next to a wall.
         start = next(
             (x, z)
             for x in range(int(base.init.x), int(base.end.x) + 1)
             for z in range(int(base.init.z), int(base.end.z) + 1)
-            if terrain.cost_terrain[x, z, 1]
+            if terrain.can_walk(x, z)
         )
         path = finder.get_path(start, goal)
         assert path, f"no path in {name} from {start} to {goal}"
         assert tuple(path[0]) == start and tuple(path[-1]) == goal
+
+
+def wall_adjacent_cells(terrain):
+    """Cells a troop can stand on but that the path finder treats as obstacles."""
+    return [
+        (x, z)
+        for x in range(terrain.get_size_x())
+        for z in range(terrain.get_size_z())
+        if terrain.can_walk(x, z) and not terrain.cost_terrain[x, z, 1]
+    ]
+
+
+def test_path_from_base_corner_next_to_wall():
+    terrain = load("map_01")
+    finder = JPSAlgorithm(terrain.cost_terrain[:, :, 1])
+    assert not terrain.cost_terrain[8, 8, 1]  # the corner that used to get no path
+    path = finder.get_path((8, 8), (184, 144))
+    assert path and tuple(path[0]) == (8, 8) and tuple(path[-1]) == (184, 144)
+
+
+def test_goto_cells_next_to_walls_are_reachable():
+    import random
+
+    terrain = load("map_01")
+    finder = JPSAlgorithm(terrain.cost_terrain[:, :, 1])
+    cells = wall_adjacent_cells(terrain)
+    assert cells
+    for goal in random.Random(1).sample(cells, 25):
+        path = finder.get_path((24, 24), goal)
+        assert path, goal
+        assert tuple(path[-1]) == goal
+        # Every intermediate cell is free for the path finder.
+        assert all(finder.is_free(tuple(c)) for c in path[1:-1])
+
+
+def test_path_to_itself():
+    terrain = load("map_01")
+    finder = JPSAlgorithm(terrain.cost_terrain[:, :, 1])
+    assert finder.get_path((8, 8), (8, 8)) == [(8, 8)]

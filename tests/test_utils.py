@@ -81,3 +81,17 @@ def test_threshold_defaults_and_clamping():
     t.set_shot(99)
     t.set_look(101)
     assert (t.health, t.ammo, t.aim, t.shot, t.look) == (100, 0, 1, 20, 100)
+
+
+def test_new_destination_stays_inside_the_map():
+    m = Mobile()
+    m.set_size(32, 32)  # limits [1, 31]
+    m.position = Vector3D(x=16, y=0, z=16)
+    destinations = [m.calculate_new_destination(radius_x=50, radius_y=50) for _ in range(200)]
+    assert all(1 <= d.x <= 31 and 1 <= d.z <= 31 for d in destinations)
+    # Not always clamped to the same edge (it used to always return the map's far corner).
+    assert len({(round(d.x), round(d.z)) for d in destinations}) > 10
+
+    m.position = Vector3D(x=16, y=0, z=16)
+    near = [m.calculate_new_destination(radius_x=2, radius_y=2) for _ in range(50)]
+    assert all(14 <= d.x <= 18 and 14 <= d.z <= 18 for d in near)

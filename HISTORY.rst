@@ -32,6 +32,13 @@ Fixes:
 * Renders are only refreshed once every agent has reported its state.
 * Ignore ``DATA`` messages from troops that the manager has not registered yet.
 * Match duration is 0 (not ~56 years) if the game ends before it started.
+* ``.goto`` to a cell next to a wall (e.g. a control point) found no path and the troop
+  silently stayed still; troops spawning next to a wall could not move at all. The path
+  finder now goes through the nearest free cell, and troops spawn on free cells.
+* The match time (``-t``) now counts from the moment every player has joined, not from the
+  manager start.
+* ``Mobile.calculate_new_destination`` clamped to the wrong limits (always the map corner)
+  and ``generate_escape_position`` ignored its result and could loop forever.
 
 0.5.1 (2024-03-20)
 ------------------

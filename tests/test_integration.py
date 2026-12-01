@@ -79,6 +79,9 @@ def test_full_game(tmp_path):
         assert "No behaviour matched" not in text, name
     assert "Manager (Accepted Agents): 8" in output["manager"]
     assert "GAME FINISHED" in output["manager"]
+    # The match clock starts when every troop has joined, not when the manager starts.
+    assert "match started" in output["manager"]
+    assert output["manager"].index("Accepted Agents") < output["manager"].index("match started")
     # Every troop stops, either killed in battle or when the game ends ("Bye!").
     assert output["run"].count(" was stopped.") == 8
     assert "Winner Team" in (tmp_path / "pygomas_stats.txt").read_text()

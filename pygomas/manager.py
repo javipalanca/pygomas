@@ -173,6 +173,12 @@ class Manager(AbstractAgent, Agent):
                 await self.agent.inform_objectives(self)
                 self.agent.match_init = time.time()
 
+                # The match clock starts now that every troop has joined.
+                self.agent.launch_game_timeout_inform_behaviour()
+                logger.success(
+                    "Manager: match started ({} seconds)".format(self.agent.match_time)
+                )
+
                 # Behaviour to check if all alied troops are alive
                 self.agent.launch_check_allied_health()
 
@@ -204,9 +210,6 @@ class Manager(AbstractAgent, Agent):
 
         # Behaviour to handle Pack Management: Creation and Destruction
         self.launch_pack_management_responder_behaviour()
-
-        # Behaviour to inform all agents that game has finished by time
-        self.launch_game_timeout_inform_behaviour()
 
         await self.create_objectives()  # We need to do this when online
 

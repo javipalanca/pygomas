@@ -216,11 +216,60 @@ class JPSAlgorithm(object):
 
         return successors
 
+    def is_free(self, cell):
+        x, y = cell
+        return (
+            0 <= x < self.array.shape[0]
+            and 0 <= y < self.array.shape[1]
+            and self.array[x][y] != OBSTACLE
+        )
+
+    def nearest_free(self, cell, max_radius=2):
+        """Closest free cell around ``cell`` (Chebyshev rings up to ``max_radius``) or None.
+
+        The cost map marks every cell next to a wall as an obstacle, so the radius is kept
+        small: any free cell that close is on the same side of the wall.
+        """
+        cx, cy = cell
+        for r in range(1, max_radius + 1):
+            ring = [
+                (cx + dx, cy + dy)
+                for dx in range(-r, r + 1)
+                for dy in range(-r, r + 1)
+                if max(abs(dx), abs(dy)) == r
+            ]
+            free = [c for c in ring if self.is_free(c)]
+            if free:
+                return min(free, key=lambda c: (c[0] - cx) ** 2 + (c[1] - cy) ** 2)
+        return None
+
     def get_path(self, start, goal, hchoice=EUCLIDEAN):
+        """Path of (x, z) cells from start to goal (both included), or False.
+
+        Start and goal may lie on cells that are walkable but next to a wall (obstacles in the
+        cost map). In that case the search goes through the nearest free cell.
+        """
         start = np.round(start)
         goal = np.round(goal)
         start = (int(start[0]), int(start[1]))
         goal = (int(goal[0]), int(goal[1]))
+
+        if start != goal and not self.is_free(goal):
+            entry = self.nearest_free(goal)
+            if entry is None:
+                return False
+            path = self.get_path(start, entry, hchoice) if entry != start else [start]
+            return path + [goal] if path else False
+
+        path = self._search(start, goal, hchoice)
+        if not path and not self.is_free(start):
+            entry = self.nearest_free(start)
+            if entry is not None:
+                path = self._search(entry, goal, hchoice)
+                path = [start] + path if path else False
+        return path
+
+    def _search(self, start, goal, hchoice=EUCLIDEAN):
         logger.debug("Finding path from {} to {}".format(start, goal))
         start_time = time.time()
 

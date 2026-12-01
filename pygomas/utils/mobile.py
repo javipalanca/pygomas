@@ -58,10 +58,9 @@ class Mobile(object):
         x = self.position.x + ((random.random() * (radius_x * 2)) - radius_x)
         z = self.position.z + ((random.random() * (radius_y * 2)) - radius_y)
 
-        x = min(x, self.min_x)
-        x = max(x, self.max_x)
-        z = min(z, self.min_z)
-        z = max(z, self.max_z)
+        # Clamp inside the map limits set by set_size().
+        x = min(max(x, self.min_x), self.max_x)
+        z = min(max(z, self.min_z), self.max_z)
 
         return Vector3D(x=x, y=0.0, z=z)
 

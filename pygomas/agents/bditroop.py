@@ -886,20 +886,20 @@ class BDITroop(AbstractAgent, BDIAgent):
                     self.agent.health = self.agent.health + 1
 
     def generate_spawn_position(self):
-        if self.team == TEAM_ALLIED:
-            w = self.map.allied_base.end.x - self.map.allied_base.init.x
-            h = self.map.allied_base.end.z - self.map.allied_base.init.z
-            offset_x = self.map.allied_base.init.x
-            offset_z = self.map.allied_base.init.z
-
+        base = self.map.allied_base if self.team == TEAM_ALLIED else self.map.axis_base
+        cells = [
+            (x, z)
+            for x in range(int(base.init.x), int(base.end.x))
+            for z in range(int(base.init.z), int(base.end.z))
+            # Cells next to a wall are obstacles for the path finder: avoid them.
+            if self.map.can_walk(x, z) and self.map.cost_terrain[x, z, 1]
+        ]
+        if cells:
+            x, z = random.choice(cells)
         else:
-            w = self.map.axis_base.end.x - self.map.axis_base.init.x
-            h = self.map.axis_base.end.z - self.map.axis_base.init.z
-            offset_x = self.map.axis_base.init.x
-            offset_z = self.map.axis_base.init.z
-
-        x = int((random.random() * w) + offset_x)
-        z = int((random.random() * h) + offset_z)
+            logger.warning("Base of team {} has no free cell to spawn".format(self.team))
+            x = int((random.random() * (base.end.x - base.init.x)) + base.init.x)
+            z = int((random.random() * (base.end.z - base.init.z)) + base.init.z)
 
         logger.info("Spawn position for agent {} is ({}, {})".format(self.name, x, z))
 
@@ -1147,15 +1147,15 @@ class BDITroop(AbstractAgent, BDIAgent):
         It's very useful to overload this method. </em>
         """
 
-        while True:
-            self.movement.calculate_new_destination(
+        for _ in range(100):
+            destination = self.movement.calculate_new_destination(
                 radius_x=ESCAPE_RADIUS, radius_y=ESCAPE_RADIUS
             )
-            if self.check_static_position(
-                self.movement.destination.x, self.movement.destination.z
-            ):
+            if self.check_static_position(destination.x, destination.z):
+                self.movement.destination = destination
                 self.movement.calculate_new_orientation(self.movement.destination)
                 return
+        logger.warning("{}: could not find an escape position".format(self.name))
 
     def escape_barrier(self):
         """

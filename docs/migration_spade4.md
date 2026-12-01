@@ -122,12 +122,11 @@ call uv.
 ## 7. Still open after 0.6.0
 - `--xmpp-port` option (see Phase 3).
 - Performance benchmark of `pyjabber` with ~60 agents (§5).
-- Pre-existing bugs found but **not** fixed (behaviour changes for students, discuss first):
-  - A troop spawning on a base cell next to a wall gets no path from JPS (that cell is an
-    obstacle in `cost_terrain`), so `.goto` silently does nothing. `generate_spawn_position`
-    should pick cells walkable in `cost_terrain`.
-  - The match timer starts when the manager starts, not when all troops have joined.
-  - `Mobile.calculate_new_destination` has `min`/`max` swapped (always returns the map edge)
-    and `generate_escape_position` ignores its return value.
-  - `Vector3D.__len__` returns a float, so `len(v)` raises `TypeError`.
+- Pre-existing gameplay bugs, **fixed later in 0.6.0**: `.goto` to / spawn on cells next to
+  a wall (no JPS path, the troop stayed still), match timer starting before the troops
+  joined, swapped clamping in `Mobile.calculate_new_destination` and the possibly endless
+  `generate_escape_position`.
+- `Vector3D.__len__` returns a float, so `len(v)` raises `TypeError`.
+- pygame 2.6.1 has no wheels for Python 3.14 (source build fails). Options: switch to
+  `pygame-ce` (drop-in, has 3.14 wheels) or cap `requires-python` to `<3.14`.
 - Lint debt: unused locals (`F841`) in renders/manager; code is not fully black/ruff-formatted.

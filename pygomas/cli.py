@@ -125,7 +125,8 @@ def cli():
     "-t",
     "--match-time",
     default=360,
-    help="Max time in seconds for a match (default=360).",
+    help="Max time in seconds for a match, counted once every player has joined "
+    "(default=360).",
     type=int,
 )
 @click.option(
