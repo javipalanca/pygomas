@@ -2,6 +2,37 @@
 History
 =======
 
+0.6.0 (unreleased)
+------------------
+
+Breaking changes:
+
+* Upgraded to SPADE 4.1 (slixmpp instead of aioxmpp) and spade-bdi 0.3.4.
+* Requires Python 3.10 or newer (tested on 3.10 to 3.13).
+* Default JID domain is now ``localhost`` (was ``127.0.0.1``) in the CLI and the sample
+  game file, to match SPADE's XMPP server (``spade run --host localhost``).
+* Custom troops must use ``self.jid.local`` instead of ``self.jid.localpart`` and
+  ``msg.sender.bare`` instead of ``msg.sender.bare()`` (slixmpp JIDs).
+
+New:
+
+* ``pygomas manager --embedded-xmpp-server`` runs SPADE's XMPP server in the manager process:
+  no Prosody/Openfire needed.
+* Packaging moved to ``pyproject.toml`` managed with uv (``uv.lock``); removed ``setup.py``,
+  ``setup.cfg``, ``requirements*.txt``, ``tox.ini`` and ``MANIFEST.in``.
+* New pytest suite (unit tests + an end-to-end game) and GitHub Actions CI.
+
+Fixes:
+
+* ``pygomas manager`` and ``pygomas run`` no longer exit right after starting the agents.
+* Renders and dumps now receive ``QUIT`` when the game finishes, and the render server is
+  properly closed.
+* The render server no longer spins forever when a render disconnects.
+* The game can no longer be finished (and statistics written) twice.
+* Renders are only refreshed once every agent has reported its state.
+* Ignore ``DATA`` messages from troops that the manager has not registered yet.
+* Match duration is 0 (not ~56 years) if the game ends before it started.
+
 0.5.1 (2024-03-20)
 ------------------
 

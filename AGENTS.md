@@ -18,8 +18,9 @@ Three kinds of OS processes talk to each other:
    Medic/ammo packs they drop are **separate SPADE agents** started in this process.
 3. **Render** (`pygomas render | dump | replay`): pygame or curses client of the TCP server.
 
-All agents communicate via XMPP (SPADE). An XMPP server must be running (`spade run --host
-localhost` on SPADE 4; Prosody/Openfire were used with SPADE 3).
+All agents communicate via XMPP (SPADE 4, slixmpp). An XMPP server is needed: either
+`pygomas manager --embedded-xmpp-server` (domain `localhost`) or `spade run --host <domain>`.
+The server domain **must equal** the JID domain or messages are silently lost.
 
 Message protocol: metadata key `"performative"` selects the behaviour (see
 `ontology.Performative`), body is JSON whose keys come from `ontology.Action` / `Belief`.
@@ -43,22 +44,33 @@ pygomas/
   render/           renderlite.py (pygame), textviewer.py (curses)
   maps/, assets/    game data shipped with the package
 docs/               Sphinx docs (usage.rst is the student manual) + migration_spade4.md
-tests/              mostly LEGACY (imports old jgomas modules) – do not trust as a safety net
+tests/              pytest: unit tests + test_integration.py (real game, marker `integration`)
+pyproject.toml      single source of metadata, deps and version; uv.lock pins everything
+.github/workflows/  CI: ruff + pytest on 3.10–3.13 (+ win/mac) + integration game
 ```
 
 ## Commands
 
+The project is managed with **uv** (Python ≥3.10). Never edit dependencies by hand without
+running `uv lock`; commit `uv.lock`.
+
 ```bash
-pip install -e .                       # dev install (setup.py, requirements.txt pinned)
-spade run --host localhost --memory    # SPADE 4 XMPP server (domain MUST match the JIDs)
-pygomas manager -np 6 -m map_01 -t 120 -v
-pygomas run -g game.json -v            # `pygomas help run` prints a sample game.json
-pygomas render                         # pygame viewer; --text for curses
+uv sync                                 # .venv with runtime + dev deps
+uv run pytest                           # unit tests (fast)
+uv run pytest -m integration            # real game: embedded XMPP + manager + troops + dump
+uv run ruff check pygomas tests         # lint
+uv run --python 3.10 pytest             # check the oldest supported Python
+uv add <pkg> / uv add --group dev <pkg> # add dependencies
+uv version --bump patch                 # bump version (pyproject.toml only)
+
+uv run pygomas manager --embedded-xmpp-server -np 6 -m map_arena -t 60 -v
+uv run pygomas run -g game.json -v      # `pygomas help run` prints a sample game.json
+uv run pygomas render                   # pygame viewer; --text for curses
 ```
 
-There is no working automated test suite yet. To validate a change that touches agents or
-messaging, run a short real game (manager + run with 2–3 troops per team, `-t 20`) and check
-the logs for tracebacks / "No behaviour matched" and that `pygomas_stats.txt` is written.
+Any change touching agents, messaging or the manager must pass `pytest -m integration`
+(it fails on any traceback or "No behaviour matched" in the logs). `map_arena` is the map
+where teams meet quickly (shots, deaths, packs, flag).
 
 ## Conventions
 
@@ -70,13 +82,18 @@ the logs for tracebacks / "No behaviour matched" and that `pygomas_stats.txt` is
   used by students; keep their names and signatures stable. Same for ASL internal actions
   (`.goto`, `.shoot`, `.get_medics`, `.create_control_points`, …) and belief names.
 - `AbstractAgent.name` returns the **full JID string** (overrides SPADE's localpart `name`).
+- SPADE 4 / slixmpp API: `jid.local` (not `localpart`), `msg.sender.bare` is a property,
+  `spade.run(coro)` stops all agents when `coro` returns → use `spade.wait_until_finished`.
 - Git flow: work on `develop`; releases go through `release/x.y.z` branches; update
-  `HISTORY.rst` and bump the version in `setup.py`, `setup.cfg`, `pygomas/__init__.py` together.
+  `HISTORY.rst` and bump with `uv version` (the version lives only in `pyproject.toml`).
 
 ## Gotchas
 
 - An exception inside a `CyclicBehaviour.run` kills that behaviour silently-ish: later
   messages show up as "No behaviour matched". Look for the first traceback.
 - An exception inside an ASL internal action kills the whole BDI behaviour of that troop.
-- `60.log` (26 MB) is tracked by mistake; don't add more large logs/replays.
+- Don't commit logs/replays (`*.log` is ignored; `60.log` was untracked in 0.6.0).
+- `spade.run(..., embedded_xmpp_server=True)` wipes loguru sinks; `cli.set_verbosity` is
+  re-applied inside `main()` for that reason.
+- Integration test and the embedded server use ports 5222, 5269, 9090 and 8001.
 - `pygomas_stats.txt` is written to the CWD of the manager process.

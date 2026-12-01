@@ -312,7 +312,7 @@ The typical content of this description or configuration file would be:
 
 Where:
 
-* ``host`` is the DNS name of the XMPP server running the SPADE agents (please remember to change xmpp.server.address with the actual address of your XMPP server).
+* ``host`` is the XMPP domain of the server running the SPADE agents (please remember to change xmpp.server.address with the actual domain of your XMPP server; it is ``localhost`` when using ``spade run --host localhost`` or the Manager's ``--embedded-xmpp-server``).
 * ``manager`` is the name of the Manager agent running in SPADE for the match.
 * ``service`` is the name of the Service agent running in SPADE for the match.
 * ``allied`` contains the list of the troop agents for the Allied team. The elements inside are:
@@ -360,75 +360,63 @@ is based on can be installed in any of them.
 
 The main steps for installing pyGOMAS are:
 
-1. Install/configure a XMPP server,
-2. Install Anaconda,
-3. Install pyGOMAS, and
-4. Download the Unity render (this is optional).
+1. Install Python (3.10 or newer) and pyGOMAS,
+2. Run (or reuse) a XMPP server, and
+3. Download the Unity render (this is optional).
 
 The next subsections describe each step, and then a final one explains how to run matches in the environment.
 
 
-Install or use a XMPP server
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Install pyGOMAS
+~~~~~~~~~~~~~~~
+
+pyGOMAS requires **Python 3.10 or newer** and is based on SPADE 4. We recommend installing it
+inside a virtual environment. Any of the following options works on Windows, Linux and MacOS.
+
+A. With `uv <https://docs.astral.sh/uv/>`_ (recommended)::
+
+    $ uv tool install pygomas --with-executables-from spade   # ``pygomas`` and ``spade`` commands
+    # or, inside a project of yours:
+    $ uv venv && uv pip install pygomas
+
+B. With ``pip`` in a virtual environment::
+
+    $ python -m venv .venv
+    $ source .venv/bin/activate       # Windows: .venv\Scripts\activate
+    (.venv)$ pip install pygomas
+
+C. With Anaconda::
+
+    $ conda create -n pygomas python=3.12
+    $ conda activate pygomas
+    (pygomas)$ pip install pygomas
+
+On Windows the ``windows-curses`` package (needed by the text render) is installed automatically.
 
 
-Any installation of pyGOMAS requires the use of the SPADE middleware, which in turn needs a XMPP server.
-This may be a standard XMPP server, running independently from pyGOMAS, or a dedicated server for
-SPADE/pyGOMAS. This section explains both possibilities.
+Run or use a XMPP server
+~~~~~~~~~~~~~~~~~~~~~~~~
 
-If you are going to use a XMPP server already installed for any other use, this server must be accessible
-through the network from the computer(s) you are going to run the pyGOMAS environment (please check that
-all the required ports are not cut by any firewall). In addition, the server needs to have the automatic
-registration feature activated.
+SPADE agents talk to each other through a XMPP server. Since SPADE 4 you do **not** need to
+install Prosody or Openfire: SPADE ships its own server. There are three options:
 
-If you are installing your own XMPP server:
+A. **Embedded server (simplest, single computer).** Start the Manager with
+   ``--embedded-xmpp-server`` and it will run the XMPP server in the same process. All agents
+   must then use the ``localhost`` domain (the default): ``cmanager@localhost``,
+   ``"host": "localhost"`` in your JSON file, etc.
 
-A. For Linux or MacOS systems, the recommended XMPP server is prosody (https://prosody.im). After the installation, you need to turn on the in-band register option in the configuration file prosody.cfg.lua, by setting the following option: ``allow_registration=true``
-B. For Windows systems, the recommended XMPP server is openfire (https://www.igniterealtime.org/projects/openfire). In this case, the installation steps are described in the web, and the automatic registration is already activated. During the installation, it is important to set the server’s name as “localhost” and the internal database as the storage system.
+B. **Standalone SPADE server.** In a separate terminal run::
 
-Install Anaconda
-~~~~~~~~~~~~~~~~
+    $ spade run --host localhost
 
-We recommend the use of a virtual environment to install and execute pyGOMAS. In the rest of this manual,
-we consider that pyGOMAS is installed in Anaconda environment.
+   The value of ``--host`` is the XMPP *domain* and **must be exactly the domain used in the
+   agents' JIDs** (the part after ``@``, i.e. the ``host`` field of your JSON file). If they do
+   not match, messages are silently lost and the Manager waits forever for the troops. To play
+   from several computers use the server's hostname, e.g. ``spade run --host myserver.lan``.
 
-To install Anaconda, you just need to find the download the distribution for your operating system,
-from https://www.anaconda.com/download, and follow the installation steps.
-
-Install the pyGOMAS environment
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-The installation of pyGOMAS is performed inside an Anaconda environment with a base of Python version 3.9.
-Depending on the system you have:
-
-A. In Windows systems, the steps are the following:
-    1) In the Anaconda graphical tool, create a new environment (with Python 3.9).
-    2) Once created, open a terminal from the environment and run:
-    ::
-
-        $ pip install windows_curses
-        $ pip install pygomas
-
-
-B. In Linux or MacOS systems:
-    1) Open a terminal and create a Python 3.9 Anaconda environment:
-    ::
-
-       $ conda create -n pygomas python=3.9
-
-
-    2) Activate the environment:
-    ::
-
-      $ conda activate pygomas
-
-
-    3) Install pyGOMAS:
-    ::
-
-        (pygomas)$ pip install pygomas
-
-
+C. **Any other XMPP server** (Prosody, ejabberd, Openfire...). It must be reachable from every
+   computer running agents and must allow in-band registration (in Prosody:
+   ``allow_registration = true``).
 
 Donwload the Unity render executables
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -447,9 +435,9 @@ Run a pyGOMAS match
 ~~~~~~~~~~~~~~~~~~~
 
 For convenience, the execution of a match in pyGOMAS must be performed from three different
-terminals, all of them running the pyGOMAS Anaconda environment created in the last subsection
-(that is, open a terminal, then run: conda activate pygomas). These three terminals will execute
-the Manager agent, the troop agents, and the render engine, respectively.
+terminals, all of them running the Python environment where pyGOMAS was installed (plus a
+fourth one for ``spade run`` if you do not use the embedded XMPP server). These three terminals
+will execute the Manager agent, the troop agents, and the render engine, respectively.
 In particular:
 
 1. Run the **Manager Agent**. This agent is executed by running the following:
@@ -458,10 +446,16 @@ In particular:
 
     (pygomas)$ pygomas manager -j <login_manager>@address.xmpp.server -m <map> -sj <login_service>@address.xmpp.server -np <n_agents>
 
+or, on a single computer with the embedded XMPP server:
+
+::
+
+    (pygomas)$ pygomas manager --embedded-xmpp-server -m <map> -np <n_agents>
+
 
 Where:
 
-    * ``address.xmpp.server`` is the name (or IP) of the XMPP server you are using. If using your own local server, it would be localhost (or 127.0.0.1), or the computer name you used when setting the server up.
+    * ``address.xmpp.server`` is the XMPP domain of the server you are using (the ``--host`` given to ``spade run``). By default it is ``localhost``.
 
     * ``<map>`` is the name of the folder containing the map files (inside the maps folder).
 

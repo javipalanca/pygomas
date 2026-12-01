@@ -6,8 +6,8 @@ pygomas
 .. image:: https://img.shields.io/pypi/v/pygomas.svg
         :target: https://pypi.python.org/pypi/pygomas
 
-.. image:: https://img.shields.io/travis/javipalanca/pygomas.svg
-        :target: https://travis-ci.org/javipalanca/pygomas
+.. image:: https://github.com/javipalanca/pygomas/actions/workflows/ci.yml/badge.svg
+        :target: https://github.com/javipalanca/pygomas/actions/workflows/ci.yml
 
 .. image:: https://readthedocs.org/projects/pygomas/badge/?version=latest
         :target: https://pygomas.readthedocs.io/en/latest/?badge=latest
@@ -20,7 +20,8 @@ A python capture the flag Game Oriented Multiagent System.
 
 
 * Free software: GNU General Public License v3
-* Documentation: https://pygomas.readthedocs.io. (to be done)
+* Documentation: https://pygomas.readthedocs.io
+* Requires Python 3.10+ and SPADE 4
 
 
 Features
@@ -34,14 +35,22 @@ Features
 Quick Start
 ===========
 
-To run a pygomas game manager::
+Install it (we recommend `uv <https://docs.astral.sh/uv/>`_, ``pip install pygomas`` also works)::
 
-    $ pygomas manager --num-players 10 --match-time 120
+    $ uv tool install pygomas --with-executables-from spade
+
+To run a pygomas game manager together with an embedded XMPP server::
+
+    $ pygomas manager --embedded-xmpp-server --num-players 10 --match-time 120
+
+(or start a standalone XMPP server with ``spade run --host localhost`` and run
+``pygomas manager --num-players 10 --match-time 120``; the ``--host`` must match the domain
+of the agents' JIDs).
 
 The prepare a JSON file with your agent configuration::
 
     {
-        "host": "127.0.0.1",
+        "host": "localhost",
         "manager": "cmanager",
         "service": "cservice",
         "axis": [
@@ -84,6 +93,16 @@ To dump the game play to a file to be replayed in the future run::
 To replay a game play run::
 
     $ pygomas replay --game my_log_file.log
+
+Development
+-----------
+
+The project is managed with `uv <https://docs.astral.sh/uv/>`_::
+
+    $ uv sync                          # create .venv with runtime + dev dependencies
+    $ uv run pytest                    # unit tests
+    $ uv run pytest -m integration     # full game with an embedded XMPP server
+    $ uv run ruff check pygomas tests
 
 Credits
 -------

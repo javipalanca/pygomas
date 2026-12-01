@@ -1,6 +1,7 @@
 # Migration plan: SPADE 3.3 → SPADE 4.x
 
-Status: **proposal** (nothing migrated yet). Written 2026-12-01 against pygomas 0.5.1.
+Status: **implemented in 0.6.0** (2026-12-01). Written against pygomas 0.5.1; each phase below
+is annotated with what was actually done. Open items are listed in §7.
 
 ## 1. Where we are and where we go
 
@@ -36,12 +37,13 @@ values are `str`, so OK), `make_reply`, `receive(timeout=)`, `PeriodicBehaviour(
 
 ## 3. Phased plan
 
-### Phase 0 – housekeeping (before touching code)
+### Phase 0 – housekeeping ✅
 - Untrack `60.log` (26 MB replay committed by mistake; `*.log` is already in `.gitignore`).
   Move it to a release asset or `examples/` (compressed) if it is still wanted.
+  *Done: untracked with `git rm --cached` (still in history; not re-published anywhere).*
 - Delete legacy tests that import the old Java-port modules (`jgomas.*`, `pygomas.pygomas`).
 
-### Phase 1 – packaging & dependencies
+### Phase 1 – packaging & dependencies ✅ (with uv)
 - Replace `setup.py` + `setup.cfg` + `requirements*.txt` with a single `pyproject.toml`
   (setuptools backend; `[project.scripts] pygomas = "pygomas.cli:cli"`; package data for
   `ASL/`, `maps/`, `assets/`).
@@ -52,22 +54,31 @@ values are `str`, so OK), `make_reply`, `receive(timeout=)`, `PeriodicBehaviour(
 - Dev extras: `pytest`, `pytest-asyncio`, `ruff` (or black + flake8), `coverage`.
 - Replace `bumpversion` (unmaintained) with `bump-my-version` or a single-sourced version.
 
-### Phase 2 – code compatibility (≈15 lines)
+*Done:* `pyproject.toml` with **hatchling** backend, managed by **uv** (`uv.lock` committed,
+`[dependency-groups]` `dev` and `docs`, `uv sync` / `uv run`). Version lives only in
+`pyproject.toml` (`uv version --bump …`); `pygomas.__version__` reads it via
+`importlib.metadata`. Linter: ruff (`E9`, `F`; `F841` ignored for now). Makefile targets
+call uv.
+
+### Phase 2 – code compatibility ✅
 - B1, B2, B3, B5 from the table above.
 - `server.py`: `asyncio.Task(...)` → `asyncio.create_task(...)`.
 
-### Phase 3 – XMPP server UX
+### Phase 3 – XMPP server UX ✅ (except `--xmpp-port`)
 - Add `--embedded-xmpp-server` (default off) to `pygomas manager`, mapping to
   `spade.run(main, embedded_xmpp_server=True)`. Caveat: SPADE calls `loguru.logger.remove()`
   when starting the embedded server, so `set_verbosity()` must be re-applied inside `main()`.
   Note the embedded server is created with domain `localhost`, so it only serves
   `*@localhost` JIDs; any other domain (e.g. troops on other machines) needs a standalone
   `spade run --host <domain>`.
-- Optionally expose `--xmpp-port` (SPADE 4 `Agent(..., port=)`).
+- Optionally expose `--xmpp-port` (SPADE 4 `Agent(..., port=)`). *Not done: needs plumbing
+  through Manager, ServiceAgent, packs and troops.*
+- *Done as well:* CLI/sample defaults changed from `127.0.0.1` to `localhost`; the flag refuses
+  JIDs outside `@localhost`; pyjabber's loguru output is hidden below `-vvvv`.
 - Rewrite the "Install or use a XMPP server" section of `docs/usage.rst` (Prosody/Openfire,
   Anaconda + Python 3.9) and the README quick-start: `spade run --host localhost`.
 
-### Phase 4 – tests
+### Phase 4 – tests ✅
 - Unit tests without XMPP: `Vector3D`, `Mobile`, `TerrainMap.load_map`, path finding
   (`jps`, `a_star`), `ServiceAgent.register/get/deregister_service`, `Manager.shoot/look`
   with fake agents.
@@ -75,12 +86,13 @@ values are `str`, so OK), `make_reply`, `receive(timeout=)`, `PeriodicBehaviour(
   server, manager + 2 troops per team, `match_time≈10`, asserts game finished and
   `pygomas_stats.txt` written.
 
-### Phase 5 – CI & release
+### Phase 5 – CI & release ✅ (release itself pending)
 - GitHub Actions matrix 3.10–3.13 (lint + unit; integration on one version). Remove
   `tox.ini` py36 / Travis badge.
 - Release **0.6.0** (breaking: Python ≥3.10, SPADE 4) with a HISTORY entry.
+  *Version bumped and HISTORY written; tagging/publishing left to the maintainer.*
 
-## 4. Pre-existing bugs found on the way (fix in the same release or right after)
+## 4. Pre-existing bugs found on the way — all fixed in 0.6.0
 - `Server.stop()` calls `self.server.stop()` → asyncio servers only have `close()`.
 - `Manager.inform_game_finished()` iterates render *tasks* and calls
   `send_msg_to_render_engine` on them; the bare `except` hides the `AttributeError`, so
@@ -88,6 +100,9 @@ values are `str`, so OK), `make_reply`, `receive(timeout=)`, `PeriodicBehaviour(
 - `Manager.stop()` only `del`s the render server; the listening socket is never closed.
 - `InformRenderEngineBehaviour`: `all([[...]])` is always `True` (list inside list).
 - `print_statistics()` before the match starts reports `time.time() - 0` as duration.
+- (found while testing) Render server looped forever on `b""` when a render disconnected.
+- (found while testing) The game could be finished twice (timeout + all allied dead…).
+- (found while testing) `DATA` from a troop not yet registered raised `KeyError` (logged).
 
 ## 5. Risks / to validate
 - **Performance**: every medic/ammo pack is its own XMPP agent (connect + in-band register).
@@ -103,3 +118,16 @@ values are `str`, so OK), `make_reply`, `receive(timeout=)`, `PeriodicBehaviour(
   finishes a full match (flag captured or timeout) with no tracebacks; `pygomas render`
   shows it and receives `QUIT` at the end.
 - Unit + integration tests green in CI.
+
+## 7. Still open after 0.6.0
+- `--xmpp-port` option (see Phase 3).
+- Performance benchmark of `pyjabber` with ~60 agents (§5).
+- Pre-existing bugs found but **not** fixed (behaviour changes for students, discuss first):
+  - A troop spawning on a base cell next to a wall gets no path from JPS (that cell is an
+    obstacle in `cost_terrain`), so `.goto` silently does nothing. `generate_spawn_position`
+    should pick cells walkable in `cost_terrain`.
+  - The match timer starts when the manager starts, not when all troops have joined.
+  - `Mobile.calculate_new_destination` has `min`/`max` swapped (always returns the map edge)
+    and `generate_escape_position` ignores its return value.
+  - `Vector3D.__len__` returns a float, so `len(v)` raises `TypeError`.
+- Lint debt: unused locals (`F841`) in renders/manager; code is not fully black/ruff-formatted.
