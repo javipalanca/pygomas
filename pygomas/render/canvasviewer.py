@@ -9,7 +9,6 @@ import sys
 import traceback
 
 import pygame
-from pygame import gfxdraw
 
 objective_x = -1
 objective_y = -1

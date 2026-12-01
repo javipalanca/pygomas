@@ -1,0 +1,108 @@
+[project]
+name = "pygomas"
+version = "0.6.0"
+description = "A Python 'capture the flag' Game Oriented Multiagent System."
+readme = "README.rst"
+license = "GPL-3.0-or-later"
+license-files = ["LICENSE"]
+authors = [{ name = "Sergio Frayle Pérez", email = "sfp932705@gmail.com" }]
+maintainers = [{ name = "Javi Palanca" }]
+keywords = ["pygomas", "spade", "multi-agent", "bdi", "agentspeak", "game"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Education",
+    "Intended Audience :: Developers",
+    "Natural Language :: English",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Games/Entertainment",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+requires-python = ">=3.10"
+dependencies = [
+    "spade>=4.1.4,<5",
+    "spade_bdi>=0.3.4",
+    "agentspeak>=0.2.2",
+    "numpy>=1.26",
+    "loguru>=0.7",
+    "click>=8.1",
+    "pygame>=2.6",
+    "msgpack>=1.0",
+    "strenum>=0.4.15; python_version < '3.11'",
+    "windows-curses>=2.3; sys_platform == 'win32'",
+]
+
+[project.urls]
+Homepage = "https://github.com/javipalanca/pygomas"
+Documentation = "https://pygomas.readthedocs.io"
+Issues = "https://github.com/javipalanca/pygomas/issues"
+Changelog = "https://github.com/javipalanca/pygomas/blob/develop/HISTORY.rst"
+
+[project.scripts]
+pygomas = "pygomas.cli:cli"
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "pytest-asyncio>=0.24",
+    "pytest-timeout>=2.3",
+    "coverage>=7",
+    "ruff>=0.8",
+]
+docs = [
+    "sphinx>=7",
+    "sphinx-rtd-theme>=2",
+]
+
+[tool.uv]
+default-groups = ["dev"]
+
+[build-system]
+requires = ["hatchling>=1.26"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["pygomas"]
+
+[tool.hatch.build.targets.sdist]
+include = [
+    "pygomas",
+    "tests",
+    "docs",
+    "README.rst",
+    "HISTORY.rst",
+    "AUTHORS.rst",
+    "CONTRIBUTING.rst",
+    "LICENSE",
+]
+exclude = ["**/__pycache__", "docs/_build"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+markers = [
+    "integration: runs a real game with an embedded XMPP server (slow, uses ports 5222/5269/8001)",
+]
+addopts = "-m 'not integration'"
+
+[tool.coverage.run]
+source = ["pygomas"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+extend-exclude = ["docs"]
+
+[tool.ruff.lint]
+# Start small: real errors only (syntax, undefined names, unused imports/variables).
+select = ["E9", "F"]
+# TODO: unused locals in the renders/manager are pre-existing; clean them up and drop this.
+ignore = ["F841"]
+
+[tool.ruff.lint.per-file-ignores]
+"pygomas/__init__.py" = ["F401"]  # eager imports kept for backwards compatibility

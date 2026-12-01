@@ -16,7 +16,6 @@ from itertools import cycle
 import msgpack
 import pygame
 from loguru import logger
-from pygame import gfxdraw
 from pygame.rect import Rect
 
 from pygomas.agents.bditroop import CLASS_NONE, CLASS_SOLDIER, CLASS_MEDIC, CLASS_ENGINEER, CLASS_FIELDOPS
