@@ -132,7 +132,7 @@ def cli():
 @click.option(
     "--fps",
     default=33,
-    help="Frame rate in seconds per frame to inform renders (default=33).",
+    help="Frames per second sent to the renders (default=33).",
     type=float,
 )
 @click.option(
@@ -140,6 +140,13 @@ def cli():
     default=8001,
     help="Port to connect with renders (default=8001).",
     type=int,
+)
+@click.option(
+    "--data-hz",
+    default=20.0,
+    help="How many times per second each troop reports to the manager and gets its "
+    "perception back (default=20).",
+    type=click.FloatRange(min=1, max=100),
 )
 @click.option(
     "--stats-file",
@@ -172,6 +179,7 @@ def manager(
     match_time,
     fps,
     port,
+    data_hz,
     stats_file,
     embedded_xmpp_server,
     verbose,
@@ -201,6 +209,7 @@ def manager(
         fps=fps,
         port=port,
         stats_file=stats_file,
+        data_hz=data_hz,
     )
 
     async def main(agent):

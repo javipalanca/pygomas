@@ -1,6 +1,7 @@
 import heapq
 import math
 import time
+from collections import Counter, OrderedDict
 
 import numpy as np
 from loguru import logger
@@ -13,12 +14,26 @@ EUCLIDEAN = 2
 class JPSAlgorithm(object):
     """Jump-Point-Search algorithm"""
 
+    # Paths are cached per (start, goal): troops share the finder of a map and often ask for
+    # the same routes (to the flag, to the bases...).
+    CACHE_SIZE = 4096
+
     def __init__(self, map_array, downsample=False):
         self.array = map_array
         self.downsample = downsample
         if downsample:
             m, n = self.array.shape
             self.array = self.array.reshape(m // 8, 8, n // 8, 8).min(axis=(1, 3))
+        self.shape = self.array.shape
+        # Plain nested lists: element access on a numpy array from Python is several times
+        # slower, and the search does millions of them. Same values, same indexing.
+        self.array = np.asarray(self.array).tolist()
+        width, height = self.shape[0], self.shape[1]
+        self.padded = [[False] * (height + 2)]
+        for column in self.array:
+            self.padded.append([False] + [value != OBSTACLE for value in column] + [False])
+        self.padded.append([False] * (height + 2))
+        self._cache = OrderedDict()
 
     @staticmethod
     def heuristic(a, b, hchoice=EUCLIDEAN):
@@ -33,9 +48,9 @@ class JPSAlgorithm(object):
             return math.sqrt((b[0] - a[0]) ** 2 + (b[1] - a[1]) ** 2)
 
     def blocked(self, cx, cy, dx, dy):
-        if cx + dx < 0 or cx + dx >= self.array.shape[0]:
+        if cx + dx < 0 or cx + dx >= self.shape[0]:
             return True
-        if cy + dy < 0 or cy + dy >= self.array.shape[1]:
+        if cy + dy < 0 or cy + dy >= self.shape[1]:
             return True
         if dx != 0 and dy != 0:
             if (
@@ -124,9 +139,13 @@ class JPSAlgorithm(object):
         return neighbours
 
     def jump(self, cx, cy, dx, dy, goal):
+        # Hot path (hundreds of thousands of steps per path): the blocked()/dblock() tests are
+        # inlined on a padded grid -- P[x + 1][y + 1] is truthy if (x, y) is inside the map and
+        # free; the 1-cell border is blocked, which also covers the "outside the map" tests.
+        P = self.padded
         nx = cx + dx
         ny = cy + dy
-        if self.blocked(nx, ny, 0, 0):
+        if not P[nx + 1][ny + 1]:
             return None
 
         if (nx, ny) == goal:
@@ -137,11 +156,17 @@ class JPSAlgorithm(object):
 
         if dx != 0 and dy != 0:
             while True:
+                X, Y = ox + 1, oy + 1
+                row, row_back, row_fwd = P[X], P[X - dx], P[X + dx]
+                # forced neighbours:
+                #   not blocked(ox, oy, -dx, dy) and blocked(ox, oy, -dx, 0)
+                #   or not blocked(ox, oy, dx, -dy) and blocked(ox, oy, 0, -dy)
                 if (
-                    not self.blocked(ox, oy, -dx, dy)
-                    and self.blocked(ox, oy, -dx, 0)
-                    or not self.blocked(ox, oy, dx, -dy)
-                    and self.blocked(ox, oy, 0, -dy)
+                    not ((not row_back[Y] and not row[Y + dy]) or not row_back[Y + dy])
+                    and not row_back[Y]
+                ) or (
+                    not ((not row_fwd[Y] and not row[Y - dy]) or not row_fwd[Y - dy])
+                    and not row[Y - dy]
                 ):
                     return ox, oy
 
@@ -154,46 +179,59 @@ class JPSAlgorithm(object):
                 ox += dx
                 oy += dy
 
-                if self.blocked(ox, oy, 0, 0):
+                if not P[ox + 1][oy + 1]:
                     return None
 
-                if self.dblock(ox, oy, dx, dy):
+                # dblock(ox, oy, dx, dy)
+                if not P[ox - dx + 1][oy + 1] and not P[ox + 1][oy - dy + 1]:
                     return None
 
                 if (ox, oy) == goal:
                     return ox, oy
         else:
             if dx != 0:
+                Y = ny + 1
                 while True:
+                    X = ox + 1
+                    row, row_fwd = P[X], P[X + dx]
+                    # not blocked(ox, ny, dx, 1) and blocked(ox, ny, 0, 1)
+                    # or not blocked(ox, ny, dx, -1) and blocked(ox, ny, 0, -1)
                     if (
-                        not self.blocked(ox, ny, dx, 1)
-                        and self.blocked(ox, ny, 0, 1)
-                        or not self.blocked(ox, ny, dx, -1)
-                        and self.blocked(ox, ny, 0, -1)
+                        not ((not row_fwd[Y] and not row[Y + 1]) or not row_fwd[Y + 1])
+                        and not row[Y + 1]
+                    ) or (
+                        not ((not row_fwd[Y] and not row[Y - 1]) or not row_fwd[Y - 1])
+                        and not row[Y - 1]
                     ):
                         return ox, ny
 
                     ox += dx
 
-                    if self.blocked(ox, ny, 0, 0):
+                    if not P[ox + 1][Y]:
                         return None
 
                     if (ox, ny) == goal:
                         return ox, ny
 
             else:
+                X = nx + 1
+                row, row_right, row_left = P[X], P[X + 1], P[X - 1]
                 while True:
+                    Y = oy + 1
+                    # not blocked(nx, oy, 1, dy) and blocked(nx, oy, 1, 0)
+                    # or not blocked(nx, oy, -1, dy) and blocked(nx, oy, -1, 0)
                     if (
-                        not self.blocked(nx, oy, 1, dy)
-                        and self.blocked(nx, oy, 1, 0)
-                        or not self.blocked(nx, oy, -1, dy)
-                        and self.blocked(nx, oy, -1, 0)
+                        not ((not row_right[Y] and not row[Y + dy]) or not row_right[Y + dy])
+                        and not row_right[Y]
+                    ) or (
+                        not ((not row_left[Y] and not row[Y + dy]) or not row_left[Y + dy])
+                        and not row_left[Y]
                     ):
                         return nx, oy
 
                     oy += dy
 
-                    if self.blocked(nx, oy, 0, 0):
+                    if not row[oy + 1]:
                         return None
 
                     if (nx, oy) == goal:
@@ -219,8 +257,8 @@ class JPSAlgorithm(object):
     def is_free(self, cell):
         x, y = cell
         return (
-            0 <= x < self.array.shape[0]
-            and 0 <= y < self.array.shape[1]
+            0 <= x < self.shape[0]
+            and 0 <= y < self.shape[1]
             and self.array[x][y] != OBSTACLE
         )
 
@@ -254,6 +292,18 @@ class JPSAlgorithm(object):
         start = (int(start[0]), int(start[1]))
         goal = (int(goal[0]), int(goal[1]))
 
+        key = (start, goal, hchoice)
+        if key in self._cache:
+            self._cache.move_to_end(key)
+            path = self._cache[key]
+            return list(path) if path else path
+        path = self._get_path(start, goal, hchoice)
+        self._cache[key] = list(path) if path else path
+        if len(self._cache) > self.CACHE_SIZE:
+            self._cache.popitem(last=False)
+        return path
+
+    def _get_path(self, start, goal, hchoice):
         if start != goal and not self.is_free(goal):
             entry = self.nearest_free(goal)
             if entry is None:
@@ -279,11 +329,15 @@ class JPSAlgorithm(object):
         fscore = {start: self.heuristic(start, goal, hchoice)}
 
         pqueue = []
+        # How many times each node is in pqueue (replaces an O(n) scan of the heap).
+        in_queue = Counter()
 
         heapq.heappush(pqueue, (fscore[start], start))
+        in_queue[start] += 1
 
         while pqueue:
             current = heapq.heappop(pqueue)[1]
+            in_queue[current] -= 1
             if current == goal:
                 data = []
                 while current in came_from:
@@ -316,15 +370,14 @@ class JPSAlgorithm(object):
                     current, jump_point, hchoice
                 )
 
-                if tentative_g_score < gscore.get(jump_point, 0) or jump_point not in [
-                    j[1] for j in pqueue
-                ]:
+                if tentative_g_score < gscore.get(jump_point, 0) or not in_queue[jump_point]:
                     came_from[jump_point] = current
                     gscore[jump_point] = tentative_g_score
                     fscore[jump_point] = tentative_g_score + self.heuristic(
                         jump_point, goal, hchoice
                     )
                     heapq.heappush(pqueue, (fscore[jump_point], jump_point))
+                    in_queue[jump_point] += 1
         return False
 
     def lenght(self, current, jumppoint, hchoice):

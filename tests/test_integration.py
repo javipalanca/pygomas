@@ -110,5 +110,7 @@ def test_full_game(tmp_path):
     # Every troop stops, either killed in battle or when the game ends ("Bye!").
     assert output["run"].count(" was stopped.") == 8
     assert "Winner Team" in (tmp_path / "stats" / "game.txt").read_text()
-    assert (tmp_path / "game.replay").stat().st_size > 0
+    # The dump holds one frame per refresh (33 fps): a blank viewer used to pass this test.
+    frames = (tmp_path / "game.replay").read_text().count("\nSEP\n")
+    assert frames > 50, f"only {frames} frames reached the viewers"
     assert "Closing..." in output["render"]

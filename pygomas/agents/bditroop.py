@@ -1,5 +1,7 @@
+import asyncio
 import json
 import random
+import time
 from collections import deque
 
 import agentspeak as asp
@@ -8,7 +10,7 @@ from numpy import arctan2, cos, sin
 from pygomas.behaviours import OneShotBehaviour, PeriodicBehaviour, CyclicBehaviour
 from spade.message import Message
 from spade.template import Template
-from spade_bdi.bdi import BDIAgent
+from spade_bdi.bdi import PERCEPT_TAG, BDIAgent
 from spade_bdi.bdi_behaviour import BDIBehaviour
 
 from pygomas.algorithms.jps import JPSAlgorithm
@@ -44,6 +46,14 @@ DEFAULT_RADIUS = 20
 ESCAPE_RADIUS = 50
 
 INTERVAL_TO_MOVE = 0.05
+
+# Rate at which troops report their state to the manager (and get their perception back).
+# The manager may override it in its INIT message (``pygomas manager --data-hz``).
+DEFAULT_DATA_HZ = 20
+# A DATA request without reply for this long is considered lost and is sent again.
+DATA_REPLY_TIMEOUT = 1.0
+
+FOV_BELIEFS = (Belief.PACKS_IN_FOV, Belief.FRIENDS_IN_FOV, Belief.ENEMIES_IN_FOV)
 
 ARG_TEAM = 0
 
@@ -123,6 +133,11 @@ class BDITroop(AbstractAgent, BDIAgent):
 
         # Destination Queue
         self.destinations = deque()
+
+        # Set once the manager's INIT has been processed (map loaded, spawned, BDI running).
+        self.game_started = asyncio.Event()
+        # monotonic time of the DATA request waiting for its reply (None if none pending)
+        self.data_sent_at = None
 
     def add_behaviour(self, behaviour, template=None):
         # BDIAgent always creates a plain BDIBehaviour, which dies on the first plan failure
@@ -566,10 +581,11 @@ class BDITroop(AbstractAgent, BDIAgent):
         t.set_metadata(str(Performative.PERFORMATIVE), str(Performative.SHOOT))
         self.add_behaviour(self.ShootResponderBehaviour(period=0), t)
 
-        # Behaviour to inform manager our position, status, and so on
+        # Replies to our DATA reports: packs taken and objects in the field of view.
+        # (The reports themselves start when the manager's INIT arrives.)
         t = Template()
         t.set_metadata(str(Performative.PERFORMATIVE), str(Performative.DATA))
-        self.add_behaviour(self.DataFromTroopBehaviour(period=INTERVAL_TO_MOVE), t)
+        self.add_behaviour(self.PerceptionBehaviour(), t)
 
         # Behaviour to increment inner variables (Power, Stamina and Health Bars)
         # self.agent.Launch_BarsAddOn_InnerBehaviour()
@@ -645,16 +661,17 @@ class BDITroop(AbstractAgent, BDIAgent):
         async def run(self):
             msg = await self.receive(timeout=LONG_RECEIVE_WAIT)
             if msg:
-                map_name = json.loads(msg.body)[Action.MAP]
+                content = json.loads(msg.body)
+                map_name = content[Action.MAP]
+                data_hz = float(content.get(Action.DATA_HZ, DEFAULT_DATA_HZ))
                 logger.info("[" + self.agent.name + "]: Beginning to fight")
-                self.agent.map = TerrainMap()
-                config = Config(self.agent.map_path)
-                self.agent.map.load_map(map_name, config)
-                # self.agent.path_finder = AAlgorithm(self.agent.map.terrain[:, :, 1])
-                # self.agent.path_finder = JPSAlgorithm(self.agent.map.terrain[:, :, 1])
-                self.agent.path_finder = JPSAlgorithm(
-                    self.agent.map.cost_terrain[:, :, 1]
-                )
+                # Maps (and the path finder built on them) are read-only: one per process.
+                self.agent.map = TerrainMap.load_cached(map_name, Config(self.agent.map_path))
+                if self.agent.map.path_finder is None:
+                    self.agent.map.path_finder = JPSAlgorithm(
+                        self.agent.map.cost_terrain[:, :, 1]
+                    )
+                self.agent.path_finder = self.agent.map.path_finder
                 self.agent.movement = Mobile(self.agent.velocity_value)
                 self.agent.movement.set_size(
                     self.agent.map.get_size_x(), self.agent.map.get_size_z()
@@ -667,8 +684,12 @@ class BDITroop(AbstractAgent, BDIAgent):
                     self.agent.MoveBehaviour(period=INTERVAL_TO_MOVE), t
                 )
 
+                # Only now does the manager know us: reports sent earlier would be ignored.
+                self.agent.add_behaviour(self.agent.DataFromTroopBehaviour(period=1 / data_hz))
+
                 self.kill()
                 self.agent.resume_bdi()
+                self.agent.game_started.set()
 
     # Behaviour to get the objective of the game, to create the corresponding task
     class ObjectiveBehaviour(CyclicBehaviour):
@@ -676,6 +697,9 @@ class BDITroop(AbstractAgent, BDIAgent):
             logger.info("{} waiting for objective.".format(self.agent.name))
             msg = await self.receive(timeout=LONG_RECEIVE_WAIT)
             if msg:
+                # The OBJECTIVE is sent right after INIT: wait until the map is loaded and the
+                # BDI is running, or the flag/base beliefs would be lost.
+                await self.agent.game_started.wait()
                 content = json.loads(msg.body)
                 if self.agent.bdi_enabled:
                     if self.agent.team == TEAM_ALLIED:
@@ -791,95 +815,70 @@ class BDITroop(AbstractAgent, BDIAgent):
 
                 self.agent.perform_injury_action()
 
-    # Behaviour to inform JGomasManager our position, status, and so on
+    # Behaviour to inform the manager of our position, status, and so on
     class DataFromTroopBehaviour(PeriodicBehaviour):
         async def run(self):
-            try:
-                if not self.agent.movement:
-                    return
-                content = {
-                    Belief.NAME: self.agent.name,
-                    Action.X: self.agent.movement.position.x,
-                    Action.Y: self.agent.movement.position.y,
-                    Action.Z: self.agent.movement.position.z,
-                    Action.VEL_X: self.agent.movement.velocity.x,
-                    Action.VEL_Y: self.agent.movement.velocity.y,
-                    Action.VEL_Z: self.agent.movement.velocity.z,
-                    Action.HEAD_X: self.agent.movement.heading.x,
-                    Action.HEAD_Y: self.agent.movement.heading.y,
-                    Action.HEAD_Z: self.agent.movement.heading.z,
-                    Belief.HEALTH: self.agent.health,
-                    Belief.AMMO: self.agent.ammo,
-                }
-                msg = Message(to=self.agent.manager)
-                msg.set_metadata(str(Performative.PERFORMATIVE), str(Performative.DATA))
-                msg.body = json.dumps(content)
+            agent = self.agent
+            if not agent.movement or not agent.is_alive():
+                return
+            # One request in flight at a time: if the manager is slow we do not pile up
+            # requests, and if a reply got lost we ask again after DATA_REPLY_TIMEOUT.
+            if (
+                agent.data_sent_at is not None
+                and time.monotonic() - agent.data_sent_at < DATA_REPLY_TIMEOUT
+            ):
+                return
+            content = {
+                Belief.NAME: agent.name,
+                Action.X: agent.movement.position.x,
+                Action.Y: agent.movement.position.y,
+                Action.Z: agent.movement.position.z,
+                Action.VEL_X: agent.movement.velocity.x,
+                Action.VEL_Y: agent.movement.velocity.y,
+                Action.VEL_Z: agent.movement.velocity.z,
+                Action.HEAD_X: agent.movement.heading.x,
+                Action.HEAD_Y: agent.movement.heading.y,
+                Action.HEAD_Z: agent.movement.heading.z,
+                Belief.HEALTH: agent.health,
+                Belief.AMMO: agent.ammo,
+            }
+            msg = Message(to=agent.manager)
+            msg.set_metadata(str(Performative.PERFORMATIVE), str(Performative.DATA))
+            msg.body = json.dumps(content)
+            agent.data_sent_at = time.monotonic()
+            await self.send(msg)
 
-                if self.agent.is_alive():
-                    await self.send(msg)
+    # Behaviour to process the manager's replies to DATA: packs taken and field of view
+    class PerceptionBehaviour(CyclicBehaviour):
+        async def run(self):
+            msg = await self.receive(timeout=LONG_RECEIVE_WAIT)
+            if msg is None:
+                return
+            self.agent.data_sent_at = None
+            info = json.loads(msg.body)
 
-                info = await self.receive(LONG_RECEIVE_WAIT)
-                if info is None:
-                    return
-                info = json.loads(info.body)
-
-                packs = info[Action.PACKS] if info[Action.PACKS] is not None else []
-                for pack in packs:
+            for pack in info.get(Action.PACKS) or []:
+                if isinstance(pack, str):
                     pack = json.loads(pack)
-                    quantity = pack[Action.QTY]
-                    type_ = pack[Action.TYPE]
-                    self.agent.pack_taken(pack_type=type_, quantity=quantity)
+                self.agent.pack_taken(pack_type=pack[Action.TYPE], quantity=pack[Action.QTY])
 
-                self.agent.fov_objects = []
-                fovs = info[Action.FOV] if info[Action.FOV] is not None else []
-                if len(fovs) <= 0:
-                    self.agent.aimed_agent = None
-                else:
-                    for idx, obj in enumerate(fovs):
-                        s = Sight()
-                        s.sight_id = idx
-                        s.team = int(obj[Belief.TEAM])
-                        s.type = int(obj[Action.TYPE])
-                        s.angle = float(obj[Action.ANGLE])
-                        s.distance = float(obj[Action.DISTANCE])
-                        s.health = int(obj[Belief.HEALTH])
-                        s.position.x = float(obj[Action.X])
-                        s.position.y = float(obj[Action.Y])
-                        s.position.z = float(obj[Action.Z])
-                        self.agent.fov_objects.append(s)
-                        if s.team == TEAM_NONE:
-                            self.agent.bdi.set_belief(
-                                Belief.PACKS_IN_FOV,
-                                idx,
-                                int(obj[Action.TYPE]),
-                                float(obj[Action.ANGLE]),
-                                float(obj[Action.DISTANCE]),
-                                int(obj[Belief.HEALTH]),
-                                tuple((float(obj[Action.X]), float(obj[Action.Y]), float(obj[Action.Z]))),
-                            )
-                        elif s.team == self.agent.team:
-                            self.agent.bdi.set_belief(
-                                Belief.FRIENDS_IN_FOV,
-                                idx,
-                                int(obj[Action.TYPE]),
-                                float(obj[Action.ANGLE]),
-                                float(obj[Action.DISTANCE]),
-                                int(obj[Belief.HEALTH]),
-                                tuple((float(obj[Action.X]), float(obj[Action.Y]), float(obj[Action.Z]))),
-                            )
-                        else:
-                            self.agent.bdi.set_belief(
-                                Belief.ENEMIES_IN_FOV,
-                                idx,
-                                int(obj[Action.TYPE]),
-                                float(obj[Action.ANGLE]),
-                                float(obj[Action.DISTANCE]),
-                                int(obj[Belief.HEALTH]),
-                                tuple((float(obj[Action.X]), float(obj[Action.Y]), float(obj[Action.Z]))),
-                            )
-
-            except ZeroDivisionError:
-                pass
+            fovs = info.get(Action.FOV) or []
+            self.agent.fov_objects = []
+            for idx, obj in enumerate(fovs):
+                s = Sight()
+                s.sight_id = idx
+                s.team = int(obj[Belief.TEAM])
+                s.type = int(obj[Action.TYPE])
+                s.angle = float(obj[Action.ANGLE])
+                s.distance = float(obj[Action.DISTANCE])
+                s.health = int(obj[Belief.HEALTH])
+                s.position.x = float(obj[Action.X])
+                s.position.y = float(obj[Action.Y])
+                s.position.z = float(obj[Action.Z])
+                self.agent.fov_objects.append(s)
+            if not fovs:
+                self.agent.aimed_agent = None
+            self.agent.update_fov_beliefs(self.agent.fov_objects)
 
     # Behaviour to increment inner variables (Power, Stamina and Health Bars)
     class RestoreBehaviour(PeriodicBehaviour):
@@ -894,15 +893,86 @@ class BDITroop(AbstractAgent, BDIAgent):
                 if self.agent.health < MAX_HEALTH:
                     self.agent.health = self.agent.health + 1
 
+    def drop_packs(self, pack_type, packs):
+        """Ask the manager to create medic/ammo packs.
+
+        ``packs`` is a list of (name, x, z). Packs are plain objects owned by the manager (they
+        used to be one SPADE agent each, with its own XMPP connection and registration).
+        """
+        if not packs:
+            return
+        agent = self
+
+        class DropPacksBehaviour(OneShotBehaviour):
+            async def run(self):
+                for name, x, z in packs:
+                    msg = Message(to=agent.manager)
+                    msg.set_metadata(str(Performative.PERFORMATIVE), str(Performative.PACK))
+                    msg.body = json.dumps(
+                        {
+                            Belief.NAME: name,
+                            Belief.TEAM: TEAM_NONE,
+                            Action.OWNER_TEAM: agent.team,
+                            Action.ACTION: Action.CREATE,
+                            Action.TYPE: pack_type,
+                            Action.X: x,
+                            Action.Y: 0,
+                            Action.Z: z,
+                        }
+                    )
+                    await self.send(msg)
+
+        self.add_behaviour(DropPacksBehaviour())
+
+    def update_fov_beliefs(self, fov_objects):
+        """Replace the ``*_in_fov`` beliefs with what is in view now.
+
+        Each visible object yields ``enemies_in_fov``/``friends_in_fov``/``packs_in_fov``
+        (ID, Type, Angle, Distance, Health, Position). Beliefs that are no longer true are
+        removed (also when nothing is in view) and only new ones are added: 2·k BDI events for
+        k objects, instead of the k·(k+1) that calling ``set_belief`` per object generated.
+        """
+        new = {name: [] for name in FOV_BELIEFS}
+        for s in fov_objects:
+            if s.team == TEAM_NONE:
+                name = Belief.PACKS_IN_FOV
+            elif s.team == self.team:
+                name = Belief.FRIENDS_IN_FOV
+            else:
+                name = Belief.ENEMIES_IN_FOV
+            args = (
+                s.sight_id,
+                s.type,
+                s.angle,
+                s.distance,
+                s.health,
+                (s.position.x, s.position.y, s.position.z),
+            )
+            new[name].append(asp.Literal(str(name), args, PERCEPT_TAG))
+
+        buffer = self.bdi_intention_buffer
+        changed = False
+        for name, terms in new.items():
+            current = self.bdi_agent.beliefs[(str(name), 6)]
+            wanted = set(terms)
+            for belief in [b for b in current if b not in wanted]:
+                buffer.append(
+                    (asp.Trigger.removal, asp.GoalType.belief, belief, asp.runtime.Intention())
+                )
+                changed = True
+            for term in terms:
+                if term not in current:
+                    buffer.append(
+                        (asp.Trigger.addition, asp.GoalType.belief, term, asp.runtime.Intention())
+                    )
+                    changed = True
+        if changed and hasattr(self.bdi, "wake"):
+            self.bdi.wake()
+
     def generate_spawn_position(self):
         base = self.map.allied_base if self.team == TEAM_ALLIED else self.map.axis_base
-        cells = [
-            (x, z)
-            for x in range(int(base.init.x), int(base.end.x))
-            for z in range(int(base.init.z), int(base.end.z))
-            # Cells next to a wall are obstacles for the path finder: avoid them.
-            if self.map.can_walk(x, z) and self.map.cost_terrain[x, z, 1]
-        ]
+        # Cells next to a wall are obstacles for the path finder: avoid them.
+        cells = self.map.free_cells(base.init, base.end)
         if cells:
             x, z = random.choice(cells)
         else:

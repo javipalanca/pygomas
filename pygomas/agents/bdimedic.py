@@ -5,7 +5,7 @@ from pygomas.behaviours import OneShotBehaviour
 
 from pygomas.config import POWER_UNIT
 from pygomas.ontology import Service
-from pygomas.packs.medicpack import MedicPack
+from pygomas.packs.pack import PACK_MEDICPACK
 from .bditroop import BDITroop, CLASS_MEDIC
 
 
@@ -48,6 +48,7 @@ class BDIMedic(BDITroop):
         :returns number of medic packs created
         """
         logger.info("{} Creating medic packs.".format(self.name))
+        packs = []
         while self.perform_medic_action():
             BDIMedic.packs_delivered += 1
             name = "medicpack_{}_{}@{}".format(
@@ -66,12 +67,6 @@ class BDIMedic(BDITroop):
                     + random.random() * BDIMedic.medic_pack_offset
                 )
 
-            try:
-                pack = MedicPack(
-                    name=name, passwd="secret", x=x, z=z, manager_jid=self.manager
-                )
-                await pack.start()
-            except Exception as e:
-                logger.warning(
-                    "Medic {} could not create MedicPack: {}".format(self.name, e)
-                )
+            packs.append((name, x, z))
+        self.drop_packs(PACK_MEDICPACK, packs)
+        return len(packs)

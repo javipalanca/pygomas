@@ -11,6 +11,8 @@ import struct
 import sys
 import time
 import traceback
+from collections import deque
+from functools import lru_cache
 from itertools import cycle
 
 import msgpack
@@ -130,8 +132,9 @@ class Render(object):
         self.dump = dump
         self.log = log
         self.file = None
-        self.game_log = []
+        self.game_log = deque()
         self.wait_fps = wait_fps
+        self.inbuf = bytearray()
 
     def main(self):
         if self.text:
@@ -163,12 +166,60 @@ class Render(object):
             return data
         else:
             if len(self.game_log) > 0:
-                data = self.game_log.pop(0)
+                data = self.game_log.popleft()
                 if data:
                     data = json.loads(data)
                     data = self._load_json(data)
                     return data
             return {Msg.TYPE: TCP.COM, Msg.BODY: Msg.QUIT}
+
+    def read_msgs(self):
+        """All the complete messages received so far, oldest first (live mode).
+
+        Waits at most the socket timeout for the first bytes, then takes whatever else is
+        already there without blocking.
+        """
+        try:
+            chunk = self.s.recv(1 << 16)
+            if not chunk:  # the manager closed the connection
+                self.quit = True
+            self.inbuf += chunk
+            self.s.setblocking(False)
+            try:
+                while chunk:
+                    chunk = self.s.recv(1 << 16)
+                    if not chunk:
+                        self.quit = True
+                    self.inbuf += chunk
+            except (BlockingIOError, InterruptedError):
+                pass
+            finally:
+                self.s.settimeout(0.1)
+        except socket.timeout:
+            pass
+
+        messages = []
+        while len(self.inbuf) >= 4:
+            size = struct.unpack(">I", self.inbuf[:4])[0]
+            if len(self.inbuf) < 4 + size:
+                break
+            payload = bytes(self.inbuf[4 : 4 + size])
+            del self.inbuf[: 4 + size]
+            messages.append(msgpack.unpackb(payload, raw=False, strict_map_key=False))
+        return messages
+
+    @staticmethod
+    def latest_frame_only(messages):
+        """Keep every control message but only the newest game-state frame.
+
+        Drawing slower than the manager sends frames used to make the viewer fall further and
+        further behind the game; now it skips the stale frames.
+        """
+        last = None
+        for i, data in enumerate(messages):
+            if data[Msg.TYPE] == TCP.AGL:
+                last = i
+        return [d for i, d in enumerate(messages) if d[Msg.TYPE] != TCP.AGL or i == last]
 
     def _load_json(self, data):
         if isinstance(data, dict):
@@ -210,8 +261,7 @@ class Render(object):
             if self.replay:
                 logger.success(f"Loading log from {self.log}")
                 with open(self.log, "r") as rfile:
-                    self.game_log = rfile.read()
-                self.game_log = self.game_log.split("\nSEP\n")
+                    self.game_log = deque(rfile.read().split("\nSEP\n"))
             else:
                 # Init socket
                 self.s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -226,53 +276,60 @@ class Render(object):
                 if self.replay:
                     time.sleep(self.wait_fps)
 
-                data = self.read_msg()
+                if self.replay:
+                    messages = [self.read_msg()]
+                else:
+                    messages = self.read_msgs()
+                    if not self.dump:
+                        messages = self.latest_frame_only(messages)
 
-                if data is None:
-                    continue
+                for data in messages:
+                    if data is None:
+                        continue
 
-                if data[int(Msg.TYPE)] == TCP.COM:
-                    if data[int(Msg.BODY)] == Msg.WELCOME:
-                        if not self.replay:
-                            msg_to_send = msgpack.packb(
-                                {Msg.TYPE: TCP.COM, Msg.BODY: Msg.READY},
-                                use_bin_type=True,
-                            )
-                            size_of_package = len(msg_to_send)
-                            msg = struct.pack(">I", size_of_package) + msg_to_send
-                            self.s.send(msg)
-                    elif data[Msg.BODY] == Msg.ACCEPT:
-                        pass
-                    elif data[Msg.BODY] == Msg.QUIT:
-                        self.quit = True
-
-                elif data[Msg.TYPE] == TCP.MAP:
-                    if self.dump:
-                        self.dump_data(data)
-                    else:
-                        mapname = data[Msg.BODY]
-                        result = self.load_map(mapname)
-                        if result["status"] != "ok":
-                            error = result["value"]
+                    if data[int(Msg.TYPE)] == TCP.COM:
+                        if data[int(Msg.BODY)] == Msg.WELCOME:
+                            if not self.replay:
+                                msg_to_send = msgpack.packb(
+                                    {Msg.TYPE: TCP.COM, Msg.BODY: Msg.READY},
+                                    use_bin_type=True,
+                                )
+                                size_of_package = len(msg_to_send)
+                                msg = struct.pack(">I", size_of_package) + msg_to_send
+                                self.s.send(msg)
+                        elif data[Msg.BODY] == Msg.ACCEPT:
+                            pass
+                        elif data[Msg.BODY] == Msg.QUIT:
                             self.quit = True
 
-                        if not self.text:
-                            self.init_sprites()
+                    elif data[Msg.TYPE] == TCP.MAP:
+                        if self.dump:
+                            self.dump_data(data)
+                        else:
+                            mapname = data[Msg.BODY]
+                            result = self.load_map(mapname)
+                            if result["status"] != "ok":
+                                error = result["value"]
+                                self.quit = True
 
-                elif data[Msg.TYPE] == TCP.AGL:
-                    if self.dump:
-                        self.dump_data(data)
+                            if not self.text:
+                                self.init_sprites()
+
+                    elif data[Msg.TYPE] == TCP.AGL:
+                        if self.dump:
+                            self.dump_data(data)
+                        else:
+                            self.agl_parse(data[Msg.BODY])
+                            self.fps.append(1 / max(time.time() - start_time, 1e-6))
+                        del self.fps[:-10]
+
+                    elif data[Msg.TYPE] == TCP.TIME:
+                        pass
+                    elif data[Msg.TYPE] == TCP.ERR:
+                        pass
                     else:
-                        self.agl_parse(data[Msg.BODY])
-                        self.fps.append(1 / (time.time() - start_time))
-
-                elif data[Msg.TYPE] == TCP.TIME:
-                    pass
-                elif data[Msg.TYPE] == TCP.ERR:
-                    pass
-                else:
-                    # Unknown message type
-                    pass
+                        # Unknown message type
+                        pass
 
         except Exception as e:
             tb = traceback.format_exc()
@@ -292,7 +349,11 @@ class Render(object):
                 )
                 size_of_package = len(msg_to_send)
                 msg = struct.pack(">I", size_of_package) + msg_to_send
-                self.s.send(msg)
+                try:
+                    self.s.setblocking(True)
+                    self.s.send(msg)
+                except OSError:
+                    pass  # the manager may have closed the connection already
 
                 logger.info("Closing...")
                 # Close socket
@@ -854,20 +915,29 @@ class Render(object):
             self.screen.blit(text, (150, 250), )
 
 
+@lru_cache(maxsize=None)
+def _sprite_frames(folder, name, team, num_sprites, scale):
+    """Load, scale and rotate a sprite's frames once (they are shared, never modified)."""
+    this_dir, _ = os.path.split(__file__)
+    this_dir = os.path.abspath(os.path.join(this_dir, os.pardir))
+    images = [
+        pygame.image.load(f"{this_dir}{os.sep}{folder}{os.sep}{name}_{team}{i}.png")
+        for i in range(1, num_sprites + 1)
+    ]
+    images = [
+        pygame.transform.scale(img, (int(img.get_size()[0] * scale), int(img.get_size()[1] * scale)))
+        for img in images
+    ]
+    return tuple(pygame.transform.rotate(img, -90) for img in images)
+
+
 class MySprite(pygame.sprite.Sprite):
     def __init__(self, name: str, team: int, num_sprites: int, folder: str = "assets", scale: float = 1.0, fr=1):
         super(MySprite, self).__init__()
-        # adding all the images to sprite array
-        this_dir, _ = os.path.split(__file__)
-        this_dir = os.path.abspath(os.path.join(this_dir, os.pardir))
-
+        # adding all the images to sprite array (loaded once per kind, shared by all sprites)
         team = {TEAM_ALLIED: "allied", TEAM_AXIS: "axis", TEAM_NONE: ""}.get(team)
-        self.images = [pygame.image.load(f'{this_dir}{os.sep}{folder}{os.sep}{name}_{team}{i}.png') for i in
-                       range(1, num_sprites + 1)]
-        self.images = [pygame.transform.scale(img, (int(img.get_size()[0] * scale), int(img.get_size()[1] * scale)))
-                       for img in self.images]
-        self.images = [pygame.transform.rotate(img, -90) for img in self.images]
-        self.original_images = [copy.copy(img) for img in self.images]
+        self.images = list(_sprite_frames(folder, name, team, num_sprites, scale))
+        self.original_images = self.images
 
         # index value to get the image from the array
         # initially it is 0

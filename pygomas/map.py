@@ -7,6 +7,9 @@ from pygomas.utils.vector import Vector3D
 
 MAP_SCALE = 8
 
+# Maps are read-only once loaded, so every agent of a process shares one instance per map.
+_MAP_CACHE = {}
+
 
 class Base:
     def __init__(self):
@@ -48,6 +51,34 @@ class TerrainMap:
 
         self.size_x = 0
         self.size_z = 0
+        self.terrain = np.zeros(shape=(0, 0, 3))
+        self.cost_terrain = self.terrain
+        # walkable[x][z] as plain Python lists: much faster than numpy element access in the
+        # manager's ray casting.
+        self.walkable = []
+        self.path_finder = None
+
+    @classmethod
+    def load_cached(cls, main_file, config):
+        """Load a map once per process and share it (it must not be modified)."""
+        key = (config.data_path, main_file)
+        terrain_map = _MAP_CACHE.get(key)
+        if terrain_map is None:
+            terrain_map = cls()
+            terrain_map.load_map(main_file, config)
+            terrain_map.terrain.setflags(write=False)
+            terrain_map.cost_terrain.setflags(write=False)
+            _MAP_CACHE[key] = terrain_map
+        return terrain_map
+
+    def free_cells(self, init, end):
+        """Cells (x, z) in [init, end) that are walkable and not next to a wall."""
+        x0, z0 = max(int(init.x), 0), max(int(init.z), 0)
+        x1, z1 = min(int(end.x), self.size_x), min(int(end.z), self.size_z)
+        if x1 <= x0 or z1 <= z0:
+            return []
+        block = self.cost_terrain[x0:x1, z0:z1, 1] != 0
+        return [(int(x) + x0, int(z) + z0) for x, z in np.argwhere(block)]
 
     def get_size_x(self):
         return self.size_x
@@ -79,8 +110,9 @@ class TerrainMap:
             )
             return False
 
-        # logger.info("self.terrain[{}][{}]: {}".format(x, z, self.terrain[x][z].can_walk))
-        return self.terrain[x][z][1]
+        if self.walkable:
+            return self.walkable[x][z]
+        return bool(self.terrain[x][z][1])
 
     def get_cost(self, x, z):
         if (
@@ -185,6 +217,7 @@ class TerrainMap:
         file.close()
 
         self.cost_terrain = np.copy(self.terrain)
+        self.walkable = (self.terrain[:, :, 1] != 0).tolist()
 
         for z in range(1, self.size_z - 1):
             for x in range(1, self.size_x - 1):

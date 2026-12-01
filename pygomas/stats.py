@@ -126,8 +126,14 @@ class GameStatistic:
 
         self.match_duration = 0
 
+    @staticmethod
+    def _owner(pack):
+        # Medic/ammo packs have team NONE (any troop can take them); the creator is owner_team.
+        return getattr(pack, "owner_team", pack.team) or pack.team
+
     def pack_taken(self, pack, team):
-        pack_team = TEAM_ALLIED if pack.team == TEAM_ALLIED else TEAM_AXIS
+        owner = self._owner(pack)
+        pack_team = TEAM_ALLIED if owner == TEAM_ALLIED else TEAM_AXIS
 
         if pack.type == PACK_OBJPACK:
             if team == TEAM_ALLIED:
@@ -136,7 +142,7 @@ class GameStatistic:
             elif team == TEAM_AXIS:
                 self.team_statistic[TEAM_AXIS].total_objective_taken += 1
         else:
-            if pack.team == team:
+            if owner == team:
                 self.team_statistic[pack_team].packs[pack.type].team_taken += 1
             else:
                 self.team_statistic[pack_team].packs[pack.type].enemy_taken += 1
@@ -157,7 +163,7 @@ class GameStatistic:
         self.team_statistic[team].total_objective_lost += 1
 
     def pack_destroyed(self, din_object):
-        if din_object.team == TEAM_ALLIED:
+        if self._owner(din_object) == TEAM_ALLIED:
             pack_team = TEAM_ALLIED
         else:
             pack_team = TEAM_AXIS

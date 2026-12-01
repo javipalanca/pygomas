@@ -18,6 +18,8 @@ class Action(StrEnum):
     HEAD_Y = "heady"
     HEAD_Z = "headz"
     MAP = "map"
+    DATA_HZ = "data_hz"
+    OWNER_TEAM = "owner_team"
     PACKS = "PACKS"
     QTY = "qty"
     SHOTS = "shots"

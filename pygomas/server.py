@@ -34,6 +34,18 @@ class Msg(IntEnum):
     CONTENT_CARRYINGFLAG = 1011
 
 
+# A viewer that has this many bytes still waiting to be sent is too slow: it skips frames
+# (it only needs the newest state) instead of the manager buffering them without limit.
+MAX_RENDER_BUFFER = 64 * 1024
+
+
+def encode(msg_type, msg):
+    """Wire format shared with every viewer (pygame, curses, Unity): 4-byte big-endian length
+    followed by a msgpack map {TYPE: msg_type, BODY: msg}."""
+    payload = msgpack.packb({Msg.TYPE: msg_type, Msg.BODY: msg}, use_bin_type=True)
+    return struct.pack(">I", len(payload)) + payload
+
+
 class Server(object):
     def __init__(self, map_name, port=8001):
         self.clients = {}
@@ -58,6 +70,25 @@ class Server(object):
             writer.close()
         await self.server.wait_closed()
         self.server = None
+
+    def send_frame(self, msg_type, msg, max_buffer=MAX_RENDER_BUFFER):
+        """Send a game-state frame to every ready viewer.
+
+        The frame is encoded once for all viewers, and viewers that are not keeping up skip it.
+        Returns the number of viewers it was sent to.
+        """
+        data = None
+        sent = 0
+        for _, writer, ready in list(self.clients.values()):
+            if not ready or writer.is_closing():
+                continue
+            if writer.transport.get_write_buffer_size() > max_buffer:
+                continue
+            if data is None:
+                data = encode(msg_type, msg)
+            writer.write(data)
+            sent += 1
+        return sent
 
     async def broadcast(self, msg_type, msg, only_ready=True):
         """Send a message to every connected render and flush it."""
@@ -162,13 +193,7 @@ class Server(object):
             logger.info("Connection for {task} not found".format(task=task))
             return
 
-        msg_to_send = msgpack.packb(
-            {Msg.TYPE: msg_type, Msg.BODY: msg}, use_bin_type=True
-        )
-        size_of_package = len(msg_to_send)
-
         try:
-            msg = struct.pack(">I", size_of_package) + msg_to_send
-            writer.write(msg)
+            writer.write(encode(msg_type, msg))
         except Exception as e:
             logger.error("EXCEPTION IN SENDMSGTORE: {}".format(e))

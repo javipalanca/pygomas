@@ -23,7 +23,14 @@ from pygomas.agents.agent import AbstractAgent, LONG_RECEIVE_WAIT
 from pygomas.agents.bditroop import CLASS_SOLDIER
 from pygomas.agents.service import ServiceAgent
 from pygomas.packs.objpack import ObjectivePack
-from pygomas.packs.pack import PACK_NAME, PACK_NONE, PACK_OBJPACK, PACK_MEDICPACK, PACK_AMMOPACK
+from pygomas.packs.pack import (
+    PACK_AUTODESTROY_TIMEOUT,
+    PACK_NAME,
+    PACK_NONE,
+    PACK_OBJPACK,
+    PACK_MEDICPACK,
+    PACK_AMMOPACK,
+)
 from pygomas.utils.mobile import Mobile
 from pygomas.utils.sight import Sight
 from pygomas.utils.vector import Vector3D
@@ -53,6 +60,10 @@ ARG_MAP_PATH: int = 4
 
 WIDTH: int = 3
 
+# Seconds after the match starts after which viewers get frames even if some troop has not
+# reported yet (it would be drawn at its initial position).
+RENDER_WAIT_FOR_TROOPS: float = 2.0
+
 
 class MicroAgent:
     def __init__(self):
@@ -79,10 +90,18 @@ class DinObject:
     def __init__(self):
         self.position = Vector3D()
         self.type = PACK_NONE
+        # Packs are seen by every troop as "packs_in_fov" (team NONE); the team that created
+        # the pack is only used for the statistics.
         self.team = TEAM_NONE
+        self.owner_team = TEAM_NONE
         self.is_taken = False
         self.owner = 0
         self.jid = None
+        # True if the pack is a SPADE agent (the objective flag) that must be told it was taken
+        self.agent_backed = False
+        # time.monotonic() after which the pack disappears (None: never)
+        self.expires_at = None
+        self.render_id = 0
 
 
 class Manager(AbstractAgent, Agent):
@@ -99,6 +118,7 @@ class Manager(AbstractAgent, Agent):
             service_passwd="secret",
             port=8001,
             stats_file="pygomas_stats.txt",
+            data_hz=20,
     ):
 
         AbstractAgent.__init__(self, name, service_jid=service_jid)
@@ -111,6 +131,8 @@ class Manager(AbstractAgent, Agent):
         self.map_name = str(map_name)
         self.port = port
         self.stats_file = stats_file
+        # How often troops report their state (sent to them in the INIT message).
+        self.data_hz = data_hz
         self.config = Config(data_path=map_path)
         self.number_of_agents = 0
         self.agents = {}
@@ -122,6 +144,7 @@ class Manager(AbstractAgent, Agent):
         self.din_objects = dict()
         self.map = TerrainMap()
         self.game_finished = False
+        self.packs_created = 0
 
     async def stop(self):
         if self.render_server is not None:
@@ -167,7 +190,9 @@ class Manager(AbstractAgent, Agent):
                     msg = Message()
                     msg.set_metadata(str(Performative.PERFORMATIVE), str(Performative.INIT))
                     msg.to = agent.jid
-                    msg.body = json.dumps({Action.MAP: self.agent.map_name})
+                    msg.body = json.dumps(
+                        {Action.MAP: self.agent.map_name, Action.DATA_HZ: self.agent.data_hz}
+                    )
                     await self.send(msg)
                     logger.success(
                         "Manager: Sending notification to fight to: " + agent.jid
@@ -231,8 +256,12 @@ class Manager(AbstractAgent, Agent):
                 if (
                         self.agent.render_server
                         and len(self.agent.render_server.get_connections()) != 0
-                        and all(a.is_updated for a in self.agent.agents.values())
                         and len(self.agent.agents) == self.agent.number_of_agents
+                        and (
+                            all(a.is_updated for a in self.agent.agents.values())
+                            # never leave the viewers blank because one troop is silent
+                            or time.time() - self.agent.match_init > RENDER_WAIT_FOR_TROOPS
+                        )
                 ):
 
                     msg = {
@@ -277,11 +306,7 @@ class Manager(AbstractAgent, Agent):
                         ],
                     }
 
-                    for task in self.agent.render_server.get_connections():
-                        if self.agent.render_server.is_ready(task):
-                            self.agent.render_server.send_msg_to_render_engine(
-                                task, TCP.AGL, msg
-                            )
+                    self.agent.render_server.send_frame(TCP.AGL, msg)
 
         self.add_behaviour(InformRenderEngineBehaviour(self.fps))
         logger.debug("InformRenderEngineBehaviour started.")
@@ -298,8 +323,14 @@ class Manager(AbstractAgent, Agent):
                         content = json.loads(msg.body)
                         id_agent = content[Belief.NAME]
                         if id_agent not in self.agent.agents:
-                            # Troops start reporting before their INIT is processed.
+                            # Always answer: a troop waits for this reply before reporting again.
                             logger.debug("DATA from unregistered agent {}".format(id_agent))
+                            reply = msg.make_reply()
+                            reply.set_metadata(
+                                str(Performative.PERFORMATIVE), str(Performative.DATA)
+                            )
+                            reply.body = json.dumps({Action.PACKS: [], Action.FOV: []})
+                            await self.send(reply)
                             return
 
                         self.agent.agents[id_agent].locate.position.x = int(content[Action.X])
@@ -439,15 +470,12 @@ class Manager(AbstractAgent, Agent):
                     action = content[Action.ACTION]
 
                     if action == Action.DESTROY:
-                        self.agent.game_statistic.pack_destroyed(
-                            self.agent.din_objects[id_]
-                        )
-
-                        try:
-                            del self.agent.din_objects[id_]
-                            logger.info("Pack removed")
-                        except KeyError:
+                        din_object = self.agent.din_objects.pop(str(id_), None)
+                        if din_object is None:
                             logger.info("Pack {} cannot be erased".format(id_))
+                        else:
+                            self.agent.game_statistic.pack_destroyed(din_object)
+                            logger.info("Pack removed")
                         return
 
                     if action == Action.CREATE:
@@ -459,13 +487,21 @@ class Manager(AbstractAgent, Agent):
                         z = float(content[Action.Z])
 
                         din_object = DinObject()
-                        din_object.jid = msg.sender
+                        # Medic and ammo packs are plain objects owned by the manager, created
+                        # by the troop that drops them. Only packs that are agents themselves
+                        # (the objective flag, or custom Pack agents) send their own CREATE.
+                        din_object.jid = str(id_)
+                        din_object.agent_backed = str(msg.sender.bare) == din_object.jid
                         din_object.type = type_
                         if din_object.type == PACK_OBJPACK:
                             din_object.render_id = 1
                         else:
-                            din_object.render_id = abs(hash(din_object.jid)) % 1024
-                        din_object.team = team
+                            # ids 2..1023 for the viewers (1 is the flag)
+                            din_object.render_id = 2 + self.agent.packs_created % 1022
+                            self.agent.packs_created += 1
+                            din_object.expires_at = time.monotonic() + PACK_AUTODESTROY_TIMEOUT
+                        din_object.team = team if din_object.agent_backed else TEAM_NONE
+                        din_object.owner_team = int(content.get(Action.OWNER_TEAM, team))
                         din_object.position.x = x
                         din_object.position.y = y
                         din_object.position.z = z
@@ -473,7 +509,9 @@ class Manager(AbstractAgent, Agent):
                         self.agent.din_objects[din_object.jid] = din_object
                         logger.info("Added DinObject {}".format(din_object))
 
-                        self.agent.game_statistic.pack_created(din_object, team)
+                        self.agent.game_statistic.pack_created(
+                            din_object, din_object.owner_team
+                        )
 
                     else:
                         logger.warning("Action not identified: {}".format(action))
@@ -482,6 +520,23 @@ class Manager(AbstractAgent, Agent):
         template = Template()
         template.set_metadata(str(Performative.PERFORMATIVE), str(Performative.PACK))
         self.add_behaviour(PackManagementResponderBehaviour(), template)
+        # Pack agents (pre-0.6.0 style) announce their own destruction with an INFORM.
+        template = Template()
+        template.set_metadata(str(Performative.PERFORMATIVE), str(Performative.INFORM))
+        self.add_behaviour(PackManagementResponderBehaviour(), template)
+
+        class PackExpiryBehaviour(PeriodicBehaviour):
+            """Medic/ammo packs disappear PACK_AUTODESTROY_TIMEOUT seconds after creation."""
+
+            async def run(self):
+                now = time.monotonic()
+                for key, din_object in list(self.agent.din_objects.items()):
+                    if din_object.expires_at is not None and din_object.expires_at <= now:
+                        del self.agent.din_objects[key]
+                        self.agent.game_statistic.pack_destroyed(din_object)
+                        logger.info("Pack {} expired".format(key))
+
+        self.add_behaviour(PackExpiryBehaviour(period=1))
 
     # Behaviour to inform all agents that game has finished by time
     def launch_game_timeout_inform_behaviour(self):
@@ -615,13 +670,16 @@ class Manager(AbstractAgent, Agent):
                             din_object.position.z = self.map.get_target_z()
                             content = {Action.TYPE: type_, Action.QTY: 0, Belief.TEAM: TEAM_AXIS}
 
-                # // Send a destroy/taken msg to pack and an inform msg to agent
+                # // Tell the pack (if it is an agent) and the troop that it was taken
                 if content:
                     content = json.dumps(content)
-                    msg = Message(to=owner)
-                    msg.set_metadata(str(Performative.PERFORMATIVE), str(Belief.PACK_TAKEN))
-                    msg.body = content
-                    await behaviour.send(msg)
+                    if din_object.agent_backed:
+                        msg = Message(to=owner)
+                        msg.set_metadata(
+                            str(Performative.PERFORMATIVE), str(Belief.PACK_TAKEN)
+                        )
+                        msg.body = content
+                        await behaviour.send(msg)
                     packs.append(content)
         return packs
 
@@ -643,101 +701,73 @@ class Manager(AbstractAgent, Agent):
         return content
 
     def get_objects_in_field_of_view(self, id_agent):
-        objects_in_sight = list()
-        agent = None
+        """Agents and packs that ``id_agent`` can see.
 
-        # for k, a in self.agents.items():
-        #    if a.jid == id_agent:
-        #        agent = a
-        #        break
-        agent = self.agents[id_agent]
+        Visible = closer than the view radius, inside the view angle and with no wall in
+        between. The cheap tests go first: the wall ray cast (the expensive part) only runs for
+        candidates that pass them, and only up to the candidate's distance.
+        """
+        objects_in_sight = list()
+        agent = self.agents.get(id_agent)
 
         if agent is None or agent.locate.heading.length() == 0:
             return objects_in_sight
 
+        origin = agent.locate.position
+        heading = agent.locate.heading
+        heading_length = heading.length()
+        view_radius = agent.locate.view_radius
         dot_angle = float(agent.locate.angle)
+
+        def visible(position):
+            v = Vector3D(v=position)
+            v.sub(origin)
+            distance = v.length()
+            if distance >= view_radius:
+                return None
+            try:
+                angle = heading.dot(v) / (heading_length * distance)
+            except ZeroDivisionError:
+                angle = 0
+            if angle < 0:
+                return None
+            angle = math.acos(min(1, angle))
+            if angle > dot_angle:
+                return None
+            if not distance < self.intersect_with_walls(origin, v, distance):
+                return None
+            return distance, angle
 
         # am I watching agents?
         for a in self.agents.values():
-            if a.jid == id_agent:
+            if a.jid == id_agent or a.health <= MIN_HEALTH:
+                # WARNING, we may be interested in seeing dead agents
                 continue
-            if (
-                    a.health <= MIN_HEALTH
-            ):  # WARNING, we may be interested in seeing dead agents
+            seen = visible(a.locate.position)
+            if seen is None:
                 continue
-
-            v = Vector3D(v=a.locate.position)
-            v.sub(agent.locate.position)
-
-            distance = v.length()
-
-            # check distance
-            # get distance to the closest wall
-            distance_terrain = self.intersect_with_walls(
-                agent.locate.position, v
-            )  # a.locate.heading)
-
-            # check distance
-            if distance < agent.locate.view_radius and distance < distance_terrain:
-
-                # check angle
-                angle = agent.locate.heading.dot(v)
-                try:
-                    angle /= agent.locate.heading.length() * v.length()
-                except ZeroDivisionError:
-                    angle = 0
-
-                if angle >= 0:
-                    angle = min(1, angle)
-                    angle = math.acos(angle)
-                    if angle <= dot_angle:
-                        s = Sight()
-                        s.distance = distance
-                        s.m_id = a.jid
-                        s.position = a.locate.position
-                        s.team = a.team
-                        s.type = a.type
-                        s.angle = angle
-                        s.health = a.health
-                        objects_in_sight.append(s)
+            s = Sight()
+            s.distance, s.angle = seen
+            s.m_id = a.jid
+            s.position = a.locate.position
+            s.team = a.team
+            s.type = a.type
+            s.health = a.health
+            objects_in_sight.append(s)
 
         # am I watching objects?
-        if len(self.din_objects) > 0:
-
-            for din_object in self.din_objects.values():
-
-                v = Vector3D(v=din_object.position)
-                v.sub(agent.locate.position)
-
-                distance = v.length()
-
-                # check distance
-                # get distance to the closest wall
-                distance_terrain = self.intersect_with_walls(
-                    agent.locate.position, v
-                )  # a.locate.heading)
-
-                if distance < agent.locate.view_radius and distance < distance_terrain:
-
-                    angle = agent.locate.heading.dot(v)
-                    try:
-                        angle /= agent.locate.heading.length() * v.length()
-                    except ZeroDivisionError:
-                        angle = 0
-
-                    if angle >= 0:
-                        angle = min(1, angle)
-                        angle = math.acos(angle)
-                        if angle <= dot_angle:
-                            s = Sight()
-                            s.distance = distance
-                            s.m_id = din_object.jid
-                            s.position = din_object.position
-                            s.team = din_object.team
-                            s.type = din_object.type
-                            s.angle = angle
-                            s.health = -1
-                            objects_in_sight.append(s)
+        for din_object in self.din_objects.values():
+            seen = visible(din_object.position)
+            if seen is None:
+                continue
+            s = Sight()
+            s.distance, s.angle = seen
+            s.m_id = din_object.jid
+            s.position = din_object.position
+            s.team = din_object.team
+            s.type = din_object.type
+            s.health = -1
+            objects_in_sight.append(s)
 
         return objects_in_sight
 
@@ -806,75 +836,75 @@ class Manager(AbstractAgent, Agent):
 
     def intersect_with_walls(self, origin, vector, distance=1e10):
         """
-        :param origin:
-        :param vector:
-        :param distance:
-        :return: 0.0 if it does not intersect
+        Walk from ``origin`` along ``vector`` until a wall (or the map edge) is found.
+
+        :param origin: start point
+        :param vector: direction
+        :param distance: stop searching once this far
+        :return: distance walked when the wall was hit, a value greater than ``distance`` if no
+            wall was found before it, or 0.0 if it does not intersect
         """
-
+        # Same arithmetic as the original Vector3D-based implementation (results must stay
+        # identical), with plain floats and a list-based walkability grid: this is the hottest
+        # loop of the manager.
         try:
-
-            if vector.length() == 0:
+            length = vector.length()
+            if length == 0:
                 return 0.0
 
-            step = Vector3D(v=vector)
-            step.normalize()
+            sx, sy, sz = vector.x / length, vector.y / length, vector.z / length
             inc = 0
             sgn = 1.0
             e = 0.0
 
-            if abs(step.x) > abs(step.z):
-
-                if step.z < 0:
+            if abs(sx) > abs(sz):
+                if sz < 0:
                     sgn = -1
-
-                step.x /= abs(step.x)
-                step.z /= abs(step.x)
+                sx /= abs(sx)
+                sz /= abs(sx)
             else:
-
-                if step.x < 0:
+                if sx < 0:
                     sgn = -1
-
                 inc = 1
-                step.x /= abs(step.z)
-                step.z /= abs(step.z)
+                sx /= abs(sz)
+                sz /= abs(sz)
 
-            error = Vector3D(x=0, y=0, z=0)
-            point = Vector3D(v=origin)
+            asx, asz = abs(sx), abs(sz)
+            ex = ey = ez = 0.0
+            px, py, pz = origin.x, origin.y, origin.z
+            walkable = self.map.walkable
+            size_x, size_z = self.map.get_size_x(), self.map.get_size_z()
+            floor = math.floor
+            sqrt = math.sqrt
 
             while True:
-
                 if inc == 0:
-
-                    if e + abs(step.z) + 0.5 >= 1:
-                        point.z += sgn
+                    if e + asz + 0.5 >= 1:
+                        pz += sgn
                         e -= 1
-
-                    e += abs(step.z)
-                    point.x += step.x
+                    e += asz
+                    px += sx
                 else:
-
-                    if e + abs(step.x) + 0.5 >= 1:
-                        point.x += sgn
+                    if e + asx + 0.5 >= 1:
+                        px += sgn
                         e -= 1
+                    e += asx
+                    pz += sz
 
-                    e += abs(step.x)
-                    point.z += step.z
+                cx, cz = int(floor(px)), int(floor(pz))
+                if not (0 <= cx < size_x and 0 <= cz < size_z and walkable[cx][cz]):
+                    return sqrt(ex * ex + ey * ey + ez * ez)
 
-                if not self.map.can_walk(
-                        int(math.floor(point.x)), int(math.floor(point.z))
-                ):
-                    return error.length()
-
-                if point.x < 0 or point.y < 0 or point.z < 0:
+                if px < 0 or py < 0 or pz < 0:
                     break
-                if point.x >= (self.map.get_size_x()) or point.z >= (
-                        self.map.get_size_z()
-                ):
+                if px >= size_x or pz >= size_z:
                     break
-                error.add(step)
-                if error.length() > distance:
-                    return error.length()
+                ex += sx
+                ey += sy
+                ez += sz
+                walked = sqrt(ex * ex + ey * ey + ez * ez)
+                if walked > distance:
+                    return walked
         except Exception as e:
             logger.error(
                 "INTERSECT FAILED: (origin: {}) (vector: {}): {}".format(

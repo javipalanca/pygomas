@@ -30,7 +30,16 @@ def _owner(behaviour):
 
 
 class _Resilient:
-    """Wraps the ``run`` coroutine of every subclass so exceptions are logged, not fatal."""
+    """Wraps the ``run`` coroutine of every subclass so exceptions are logged, not fatal.
+
+    Also: a pygomas behaviour **without a template receives no messages**. SPADE delivers
+    every incoming message to every behaviour whose template matches, and "no template"
+    matches everything, so periodic behaviours that never call ``receive()`` used to
+    accumulate every message of the agent (plus one asyncio task per message) all game long.
+    """
+
+    def match(self, message):
+        return self.template is not None and self.template.match(message)
 
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)
@@ -81,7 +90,58 @@ class ResilientBDIBehaviour(BDIBehaviour):
     game. Here the failed intention is dropped (as in Jason) and the agent goes on.
     """
 
+    # Longest nap when idle; events (beliefs, messages) wake the cycle up immediately.
+    IDLE_MAX_SLEEP = 0.1
+
+    def __init__(self):
+        super().__init__()
+        self._wakeup = asyncio.Event()
+
+    def wake(self):
+        """Something happened (belief change, message...): run the reasoning cycle now."""
+        self._wakeup.set()
+
+    def set_belief(self, name, *args):
+        super().set_belief(name, *args)
+        self.wake()
+
+    def remove_belief(self, name, *args):
+        super().remove_belief(name, *args)
+        self.wake()
+
+    async def enqueue(self, message):
+        await super().enqueue(message)
+        self.wake()
+
     async def run(self):
+        await self._reason()
+        if self.agent.bdi_enabled and self._idle():
+            await self._sleep()
+
+    def _idle(self):
+        """No pending events or messages and no intention that can make progress now."""
+        if self.agent.bdi_intention_buffer or self.mailbox_size():
+            return False
+        env = self.agent.bdi_env
+        for stack in self.agent.bdi_agent.intentions:
+            if stack and (stack[-1].waiter is None or stack[-1].waiter.poll(env)):
+                return False
+        return True
+
+    async def _sleep(self):
+        # spade-bdi's cycle never awaits, so an idle troop used to call step() thousands of
+        # times per second. Sleep until woken up or until the next `.wait(ms)` deadline.
+        timeout = self.IDLE_MAX_SLEEP
+        deadline = self.agent.bdi_agent.shortest_deadline()
+        if deadline is not None:
+            timeout = max(0.0, min(timeout, deadline - self.agent.bdi_env.time()))
+        self._wakeup.clear()
+        try:
+            await asyncio.wait_for(self._wakeup.wait(), timeout)
+        except asyncio.TimeoutError:
+            pass
+
+    async def _reason(self):
         buffer = self.agent.bdi_intention_buffer
         head = buffer[0] if buffer else None
         try:

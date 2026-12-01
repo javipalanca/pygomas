@@ -5,7 +5,7 @@ from pygomas.behaviours import OneShotBehaviour
 
 from pygomas.config import POWER_UNIT
 from pygomas.ontology import Service
-from pygomas.packs.ammopack import AmmoPack
+from pygomas.packs.pack import PACK_AMMOPACK
 from .bditroop import BDITroop, CLASS_FIELDOPS
 
 
@@ -48,6 +48,7 @@ class BDIFieldOp(BDITroop):
         """
 
         logger.info("{} Creating ammo packs.".format(self.name))
+        packs = []
         while self.perform_ammo_action():
             BDIFieldOp.packs_delivered += 1
             name = "ammopack_{}_{}@{}".format(
@@ -66,14 +67,7 @@ class BDIFieldOp(BDITroop):
                     + random.random() * BDIFieldOp.ammo_pack_offset
                 )
 
-            try:
-                pack = AmmoPack(
-                    name=name, passwd="secret", x=x, z=z, manager_jid=self.manager
-                )
-                await pack.start()
-            except Exception as e:
-                logger.warning(
-                    "FieldOps {} could not create AmmoPack: {}".format(self.name, e)
-                )
-
+            packs.append((name, x, z))
             logger.info("AmmoPack {} created.".format(name))
+        self.drop_packs(PACK_AMMOPACK, packs)
+        return len(packs)
