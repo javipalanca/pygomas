@@ -4,10 +4,10 @@ Short, living notes for whoever works on this repo next. Keep it under ~40 lines
 replace stale entries instead of appending history (that belongs in `HISTORY.rst`).
 
 ## Current state (2026-12-01)
-- `develop` = 0.6.0 (unreleased): SPADE 4.1.4 + spade_bdi 0.3.4, Python ≥3.10, uv + pyproject.
+- `develop` = 0.6.0 (unreleased): SPADE 4.1.4 + spade_bdi 0.3.4, Python 3.10–3.13, uv + pyproject.
 - SPADE 4 migration done; plan and leftovers in `docs/migration_spade4.md` (§7).
-- Tests: 42 unit (3.10–3.13) + 1 integration game, all green. CI on GitHub green except
-  lint, fixed afterwards (it ran on Python 3.14, where pygame can't install).
+- Tests: 46 unit (3.10–3.13) + 1 integration game, all green, also on
+  GitHub CI (Ubuntu 3.10–3.13, Windows/macOS 3.13). Integration includes a headless pygame render.
 
 ## Verified facts (don't re-investigate)
 - XMPP server domain must equal JID domain (`spade run --host localhost`); otherwise
@@ -19,8 +19,13 @@ replace stale entries instead of appending history (that belongs in `HISTORY.rst
   the nearest free cell when start/goal is one of them (fixed: troops used to stay still).
 - Match clock (`-t`) starts when all troops joined (`InitBehaviour` launches the timeout).
 
+- pygame-ce replaced pygame (3.14 wheels). Python capped `<3.14` only because spade 4.1.4
+  declares `Requires-Python <=3.14` (pip rejects 3.14.x); uv-based runs on 3.14 pass.
+- Behaviours (`pygomas.behaviours`) and the troops' BDI survive exceptions/plan failures.
+
 ## Known issues / tech debt
-- pygame 2.6.1 has no Python 3.14 wheels → install fails on 3.14 (pygame-ce? cap?).
+- Upstream (SPADE/spade-bdi, same maintainer): fix `<=3.14`; embedded server wipes loguru
+  sinks; BDIBehaviour dies on plan failures; asyncio policy API deprecated in 3.16.
 - No `--xmpp-port`; no pyjabber benchmark with 60 agents; ruff `F841` ignored.
 
 ## Next steps

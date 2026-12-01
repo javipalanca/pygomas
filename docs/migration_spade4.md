@@ -127,6 +127,7 @@ call uv.
   joined, swapped clamping in `Mobile.calculate_new_destination` and the possibly endless
   `generate_escape_position`.
 - `Vector3D.__len__` returns a float, so `len(v)` raises `TypeError`.
-- pygame 2.6.1 has no wheels for Python 3.14 (source build fails). Options: switch to
-  `pygame-ce` (drop-in, has 3.14 wheels) or cap `requires-python` to `<3.14`.
+- Python 3.14: pygame was replaced by `pygame-ce` (has 3.14 wheels), but `spade` 4.1.4
+  declares `Requires-Python <=3.14`, which pip reads as "3.14.0 only", so pygomas is capped at
+  `<3.14` until SPADE publishes `<3.15`. (With uv the whole suite passes on 3.14.)
 - Lint debt: unused locals (`F841`) in renders/manager; code is not fully black/ruff-formatted.

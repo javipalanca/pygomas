@@ -8,7 +8,8 @@ History
 Breaking changes:
 
 * Upgraded to SPADE 4.1 (slixmpp instead of aioxmpp) and spade-bdi 0.3.4.
-* Requires Python 3.10 or newer (tested on 3.10 to 3.13).
+* Requires Python 3.10 to 3.13 (3.14 is blocked by SPADE 4.1.4's metadata).
+* Uses ``pygame-ce`` instead of ``pygame`` (drop-in replacement, still ``import pygame``).
 * Default JID domain is now ``localhost`` (was ``127.0.0.1``) in the CLI and the sample
   game file, to match SPADE's XMPP server (``spade run --host localhost``).
 * Custom troops must use ``self.jid.local`` instead of ``self.jid.localpart`` and
@@ -21,6 +22,12 @@ New:
 * Packaging moved to ``pyproject.toml`` managed with uv (``uv.lock``); removed ``setup.py``,
   ``setup.cfg``, ``requirements*.txt``, ``tox.ini`` and ``MANIFEST.in``.
 * New pytest suite (unit tests + an end-to-end game) and GitHub Actions CI.
+* Behaviours no longer die on the first exception: errors are logged with their traceback
+  and the behaviour keeps running.
+* A plan failure in a troop's ASL (a test goal with no match, a failing or crashing internal
+  action) no longer stops the troop's BDI reasoning for the rest of the game: the failed
+  intention is dropped and the agent goes on.
+* ``pygomas manager --stats-file PATH`` chooses where the statistics are written.
 
 Fixes:
 
