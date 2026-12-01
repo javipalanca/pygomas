@@ -105,19 +105,31 @@ def main():
     os.killpg(server.pid, signal.SIGKILL)
     cpu["server"] = cpu_of(server)
 
-    match = None
-    for line in (work / "manager.log").read_text().splitlines():
-        if "Match took" in line:
-            match = float(line.rsplit("took", 1)[1].split()[0])
-    match = match or opts.time
+    # Real match duration (games end early when the flag is captured), from the stats file:
+    # "Duration: [0:00:15.002]"
+    match = opts.time
+    stats = work / "pygomas_stats.txt"
+    if stats.exists():
+        for line in stats.read_text().splitlines():
+            if line.startswith("Duration:"):
+                h, m, sec = line.split("[", 1)[1].rstrip("]").split(":")
+                match = int(h) * 3600 + int(m) * 60 + float(sec)
+                break
+    frames = (work / "game.replay").read_text().count("\nSEP\n") if (work / "game.replay").exists() else 0
     print(f"\n== {2 * per_team} troops, {opts.map}, match {match:.1f}s, work dir {work}")
+    print(f"Viewer frames received: {frames} ({frames / match:.0f}/s)")
     mjson = json.loads((work / "manager.json").read_text())
-    rates = sorted(v / match for v in mjson["data_per_troop"].values())
+    rates = sorted(mjson["active_hz"].values())
     silent = len(mjson["silent_troops"])
     print(f"Troops that never reported DATA (stuck): {silent}/{2 * per_team}")
     if rates:
-        print(f"DATA Hz per reporting troop: min {rates[0]:.1f}  median {rates[len(rates) // 2]:.1f}"
+        print(f"DATA Hz per troop while alive: min {rates[0]:.1f}  median {rates[len(rates) // 2]:.1f}"
               f"  max {rates[-1]:.1f}  (target 20)")
+    tjson = json.loads((work / "troops.json").read_text())
+    for name, data in (("manager", mjson), ("troops", tjson)):
+        top = sorted(data["enqueued"].items(), key=lambda kv: -kv[1])[:6]
+        print(f"Messages queued per behaviour ({name}): "
+              + ", ".join(f"{k}={v}" for k, v in top))
     print("CPU seconds per process (and % of one core during the match):")
     for k, v in cpu.items():
         print(f"  {k:8} {v:7.1f} s  {100 * v / match:5.0f}%")
@@ -130,7 +142,7 @@ def main():
     print(f"  DATA msgs processed  {data / match:8.0f} /s  (demand {20 * 2 * per_team}/s at 20 Hz)")
     print(f"  -> per troop         {data / match / (2 * per_team):8.1f} Hz (target 20)")
     print(f"  shots processed      {calls(m, 'pygomas/manager.py:shoot') / match:8.0f} /s")
-    print(f"  render frames sent   {calls(m, 'pygomas/server.py:send_msg_to_render_engine') / match:8.0f} /s")
+    print(f"  render frames sent   {calls(m, 'pygomas/server.py:send_msg_to_render_engine', 'pygomas/server.py:send_frame') / match:8.0f} /s")
     print("Troops process:")
     steps = calls(t, "agentspeak/runtime.py:step")
     print(f"  BDI step() calls     {steps / match:8.0f} /s  ({steps / match / (2 * per_team):.0f} per troop)")

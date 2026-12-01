@@ -95,7 +95,7 @@ top of the functionality of the SPADE platform:
 
 * **Service**. The purpose of this system agent is to offer a yellow pages service to the playing agents. The yellow pages inform about the catalogue of services provided by each agent to its fellow agents in the team. There are some predefined registered services for each agent, and every agent may register new, ad-hoc services, specific to its strategy and role in the team. When an agent dies, the Service agent automatically removes all its services (predefined or otherwise) from the catalogue.
 
-* **Pack**. Packs are modeled as system agents which have a location in the environment, and they can interact with the playing agents. There are three types of pack (system) agents: medic packs, which add health to agents when picked up; ammo packs, which add ammunition to agents when picked up; and objective packs, which represent the goal of the game (in this case, the flag). During the game, medic and ammo packs can be dynamically created and dropped on the battlefield for agents to pick them up, and they can also be destroyed. However, there is only one flag which exists throughout the game, and it cannot be destroyed.
+* **Pack**. Packs are objects which have a location in the environment, and they can interact with the playing agents. There are three types of pack: medic packs, which add health to agents when picked up; ammo packs, which add ammunition to agents when picked up; and objective packs, which represent the goal of the game (in this case, the flag). During the game, medic and ammo packs can be dynamically created and dropped on the battlefield for agents to pick them up; they disappear when picked up or 25 seconds after being dropped. However, there is only one flag which exists throughout the game, and it cannot be destroyed. The flag is a system agent; medic and ammo packs are managed by the Manager.
 
 Regarding the playing agents, pyGOMAS offers three basic “troop” agent types to both teams, each of
 which with a particular role within the team. In terms of code, the following three agent classes
@@ -461,6 +461,11 @@ Where:
 
     * ``<n_agents>`` is the number of agents playing in the match.
 
+    Other useful options: ``-t`` (match time in seconds, counted once every player has joined),
+    ``--data-hz`` (how many times per second each troop reports to the Manager and gets its
+    perception back, default 20), ``--fps`` (frames per second sent to the renders, default 33)
+    and ``--stats-file`` (where the end-of-game statistics are written).
+
 2. Run the **troop agents**. This is performed by running:
 
 ::
@@ -470,6 +475,11 @@ Where:
 Where:
 
 * ``<myagents.json>`` is the name of the JSON file containing the description of the playing (troop) agents. Remember that the files that include the ASL code for the agents are specified inside the JSON file (or, otherwise, they are assumed to be, by default, ``bdisoldier.asl``, ``bdimedic.asl``, and ``bdifieldop.asl``).
+
+  All the troops of one ``pygomas run`` share a single CPU core. With many troops (around 60 or
+  more) split them into several JSON files and start one ``pygomas run`` per file, in different
+  terminals or computers (agent names must be unique across files): the Manager waits for the
+  total number of agents given with ``-np``.
 
 3. Run the **render engine**. As explained above, there are three alternative render engines you can use to view the match:
 
@@ -579,6 +589,11 @@ The list of the main available beliefs available for troop agents is:
 * **enemies_in_fov(ID, TYPE, ANGLE, DIST, HEALTH, [X,Y,Z])**: This belief tells the agent that an enemy is visible in its view cone, along with the characteristics of the spotted enemy: its ID, its TYPE, the ANGLE and DISTANCE the enemy stands relative the position of the agent, the enemy’s remaining HEALTH and its [X, Y, Z] coordinates.
 * **friends_in_fov(ID, TYPE, ANGLE, DIST, HEALTH, [X,Y,Z])**: This belief tells the agent that a fellow teammate is visible in its view cone. The set of values is equivalent to the previous belief.
 * **packs_in_fov(ID, TYPE, ANGLE, DIST, HEALTH, [X,Y,Z])**: This belief tells the agent that a pack is visible in its view cone. In this case, the TYPE corresponds to 1001 (MEDICPACK), 1002 (AMMOPACK), 1003 (FLAG).
+
+The three ``*_in_fov`` beliefs are refreshed every time the agent receives its perception from
+the Manager (20 times per second by default): beliefs about objects that are no longer visible
+are removed (also when nothing at all is in view), and a new ``+enemies_in_fov(...)`` event is
+generated for every visible enemy whose values changed.
 
 
 

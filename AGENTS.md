@@ -15,7 +15,9 @@ Three kinds of OS processes talk to each other:
    port 8001, length-prefixed msgpack).
 2. **Troops process** (`pygomas run -g game.json`): one `BDITroop` subclass per player
    (`BDISoldier`, `BDIMedic`, `BDIFieldOp`, or user classes loaded via `"rank": "module.Class"`).
-   Medic/ammo packs they drop are **separate SPADE agents** started in this process.
+   Medic/ammo packs they drop are plain objects owned by the manager (`drop_packs` sends one
+   `pack`/`CREATE` message each; they expire after 25 s). All troops of a process share one
+   CPU core: big games can be split across several `pygomas run` processes.
 3. **Render** (`pygomas render | dump | replay`): pygame or curses client of the TCP server.
 
 All agents communicate via XMPP (SPADE 4, slixmpp). An XMPP server is needed: either
@@ -24,8 +26,12 @@ The server domain **must equal** the JID domain or messages are silently lost.
 
 Message protocol: metadata key `"performative"` selects the behaviour (see
 `ontology.Performative`), body is JSON whose keys come from `ontology.Action` / `Belief`.
-Troops send `DATA` every 50 ms to the manager, which answers with packs taken + objects in FOV;
-those become BDI beliefs (`enemies_in_fov`, `friends_in_fov`, `packs_in_fov`, …).
+After the manager's `INIT` (which carries the map and `data_hz`), each troop sends `DATA` at
+`data_hz` (default 20) with at most one request in flight (retried after 1 s);
+`PerceptionBehaviour` handles the reply (packs taken + objects in FOV), which
+`update_fov_beliefs` turns into `enemies_in_fov`/`friends_in_fov`/`packs_in_fov` beliefs,
+replacing the previous set. The render server pushes one frame per `--fps` tick; the wire
+format must not change (the Unity viewer, which we cannot modify, speaks it).
 
 ## Layout
 
@@ -45,7 +51,9 @@ pygomas/
   render/           renderlite.py (pygame-ce), textviewer.py (curses)
   maps/, assets/    game data shipped with the package
 docs/               Sphinx docs (usage.rst is the student manual) + migration_spade4.md
-tests/              pytest: unit tests + test_integration.py (real game, marker `integration`)
+tests/              pytest: unit tests + test_integration.py (real game, marker `integration`);
+                    legacy_*.py are frozen copies of old code used as oracles
+benchmarks/         bench_look.py, bench_xmpp.py, profile_game.py: measure before/after
 pyproject.toml      single source of metadata, deps and version; uv.lock pins everything
 .github/workflows/  CI: ruff + pytest on 3.10–3.13 (+ win/mac) + integration game
 ```
@@ -68,6 +76,10 @@ uv run pygomas manager --embedded-xmpp-server -np 6 -m map_arena -t 60 -v
 uv run pygomas run -g game.json -v      # `pygomas help run` prints a sample game.json
 uv run pygomas render                   # pygame viewer; --text for curses
 ```
+
+Performance work: measure with `uv run python benchmarks/profile_game.py --troops 60 --time 30
+--no-profile` (and without `--no-profile` for hot spots) before and after; see
+`docs/performance_proposal.md` for the baseline numbers.
 
 Any change touching agents, messaging or the manager must pass `pytest -m integration`
 (it fails on any traceback or "No behaviour matched" in the logs). `map_arena` is the map
@@ -93,6 +105,15 @@ where teams meet quickly (shots, deaths, packs, flag).
 - Import behaviours from `pygomas.behaviours`, never from `spade.behaviour`: plain SPADE
   behaviours die on the first exception (later messages show up as "No behaviour matched").
   Ours log the traceback and keep running, so always look for the first traceback.
+- SPADE delivers each message to **every** behaviour whose template matches, and "no
+  template" matches everything. pygomas behaviours without a template receive nothing; give a
+  template to any behaviour that calls `receive()`.
+- Never block the event loop: one process runs many agents, so a 50 ms synchronous call
+  stalls all of them (that is why maps are cached per process and JPS was optimised).
+  Maps (`TerrainMap.load_cached`) are shared and read-only (numpy arrays are not writeable).
+- The BDI cycle (`ResilientBDIBehaviour`) sleeps when idle and is woken by `set_belief`,
+  `remove_belief`, messages or `wake()`. If you push events into `bdi_intention_buffer`
+  directly, call `self.bdi.wake()`.
 - Plain spade-bdi's BDI behaviour dies on *any* plan failure (failed `?belief`, failing or
   crashing internal action). `BDITroop` swaps in `ResilientBDIBehaviour`, which drops the
   failed intention and goes on (Jason semantics).
@@ -104,4 +125,7 @@ where teams meet quickly (shots, deaths, packs, flag).
   they are busy and uses a random port for the render server.
 - Python 3.14 is blocked only by spade 4.1.4's `Requires-Python <=3.14` (pip reads it as
   3.14.0); lift our `<3.14` cap once SPADE publishes `<3.15`.
+- Optimised hot code (`Manager.intersect_with_walls`, `get_objects_in_field_of_view`,
+  `JPSAlgorithm.jump`) must keep returning exactly what the old code did:
+  `tests/test_vision.py` and `tests/test_pathfinding.py` compare against `tests/legacy_*.py`.
 - Don't commit logs/replays (`*.log` is ignored).

@@ -5,29 +5,28 @@ replace stale entries instead of appending history (that belongs in `HISTORY.rst
 
 ## Current state (2026-12-01)
 - `develop` = 0.6.0 (unreleased): SPADE 4.1.4 + spade_bdi 0.3.4, Python 3.10–3.13, uv + pyproject.
-- SPADE 4 migration done; plan and leftovers in `docs/migration_spade4.md` (§7).
-- Tests: 46 unit (3.10–3.13) + 1 integration game, all green, also on
-  GitHub CI (Ubuntu 3.10–3.13, Windows/macOS 3.13). Integration includes a headless pygame render.
+- Branch `perf/analysis`: performance phases A+B done, pending maintainer review/merge.
+  Results and leftovers in `docs/performance_proposal.md` (§0). 60 troops: 1.4 → 18 Hz.
+- Tests: 64 unit + 1 integration game (embedded XMPP, manager, troops, dump, headless pygame).
 
 ## Verified facts (don't re-investigate)
 - XMPP server domain must equal JID domain (`spade run --host localhost`); otherwise
-  messages vanish silently.
-- `spade.run(..., embedded_xmpp_server=True)` removes all loguru sinks.
-- Troops send `DATA` before the manager processes their `INIT` → manager ignores them.
-- `map_arena` gives combat within seconds; on `map_01` a 20 s game had no contact.
-- Cells next to walls are obstacles in `cost_terrain`; `JPSAlgorithm.get_path` routes through
-  the nearest free cell when start/goal is one of them (fixed: troops used to stay still).
-- Match clock (`-t`) starts when all troops joined (`InitBehaviour` launches the timeout).
-
-- pygame-ce replaced pygame (3.14 wheels). Python capped `<3.14` only because spade 4.1.4
-  declares `Requires-Python <=3.14` (pip rejects 3.14.x); uv-based runs on 3.14 pass.
-- Behaviours (`pygomas.behaviours`) and the troops' BDI survive exceptions/plan failures.
+  messages vanish silently. `spade.run(..., embedded_xmpp_server=True)` removes loguru sinks.
+- The XMPP transport is not the bottleneck (~4 800 request/reply per second, 1–3 ms).
+- SPADE gives every message to every behaviour whose template matches; no template = all.
+- spade-bdi's cycle never awaits and dies on plan failures → `ResilientBDIBehaviour`.
+- One `pygomas run` = one core; with ~100 troops split them across processes (15 Hz vs 8 Hz).
+- `map_arena` gives combat within seconds; games often end early (flag) → compare Hz, not totals.
+- Python capped `<3.14` only because spade 4.1.4 declares `Requires-Python <=3.14`.
 
 ## Known issues / tech debt
-- Upstream (SPADE/spade-bdi, same maintainer): fix `<=3.14`; embedded server wipes loguru
-  sinks; BDIBehaviour dies on plan failures; asyncio policy API deprecated in 3.16.
-- No `--xmpp-port`; no pyjabber benchmark with 60 agents; ruff `F841` ignored.
+- Upstream (SPADE/spade-bdi/pyjabber, same maintainer): `<=3.14`; embedded server wipes loguru
+  sinks; BDI cycle busy loop + dies on plan failures + O(k²) `set_belief`; asyncio policy API
+  deprecated in 3.16; pyjabber XML parser exception when many clients disconnect at once.
+- Not done: manager simulation tick (phase C), `--xmpp-port`; ruff `F841` ignored.
+- With 20 Hz perception, default ASLs fire `.shoot` far more often than before (it used to
+  be throttled by the slow DATA loop): check game balance with the maintainer.
 
 ## Next steps
-1. Maintainer: review, tag/publish 0.6.0 (`uv build && uv publish`).
-2. Further improvements to be discussed (the list above is a good start).
+1. Maintainer: review `perf/analysis`, merge, then tag/publish 0.6.0.
+2. Optional phase C if games with >100 troops in one process are needed.

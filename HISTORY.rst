@@ -29,6 +29,26 @@ New:
   intention is dropped and the agent goes on.
 * ``pygomas manager --stats-file PATH`` chooses where the statistics are written.
 
+Performance and concurrency (see ``docs/performance_proposal.md``):
+
+* Troops could freeze for the whole game (first ``DATA`` before their ``INIT``) and leave the
+  viewers without frames. Troops now report once the manager has registered them, the manager
+  always replies and a lost reply is retried after 1 s.
+* Manager field of view: cheap distance/angle tests before the wall ray cast, and rays limited
+  to the target: ~100x faster, identical results.
+* The BDI reasoning cycle sleeps when it has nothing to do (it used to call ``step()``
+  thousands of times per second per troop).
+* ``*_in_fov`` beliefs are replaced at once: 2·k events per perception for k visible objects
+  (was k·(k+1)), and they are removed when nothing is in view (they used to stay forever).
+* Maps and path finders are loaded once per process and shared by all troops; JPS is ~12x
+  faster (same paths) and caches routes.
+* Medic and ammo packs are managed by the manager instead of being one XMPP agent each. They
+  now really disappear after 25 s, and pack statistics are counted for the right team.
+* Behaviours without a template no longer receive (and pile up) every message of the agent.
+* Viewers: frames are encoded once for all viewers and skipped for viewers that do not keep
+  up; the pygame/curses viewer draws only the newest frame. Wire format unchanged (Unity).
+* New ``pygomas manager --data-hz`` (default 20).
+
 Fixes:
 
 * ``pygomas manager`` and ``pygomas run`` no longer exit right after starting the agents.

@@ -1,9 +1,45 @@
 # Performance analysis and proposal
 
 Branch `perf/analysis`, 2026-12-01, against `develop` @ 37c483c (0.6.0, SPADE 4.1.4).
-Status: **proposal only** — no game code has been changed in this branch. The `benchmarks/`
-scripts used for the numbers below are included so every claim can be re-measured before
-and after each change.
+Status: **phases A and B implemented** in this branch (results in §0); phase C (M4) not done.
+The `benchmarks/` scripts reproduce every number. Sections §1–§6 are the original analysis
+and proposal, kept for reference.
+
+## 0. Results (phases A + B)
+
+Same machine, same scripts, `develop` vs this branch. `profile_game.py --troops N --time 30
+--no-profile` on map_arena (standalone `spade run`, manager, troops in one process, dump):
+
+| Troops | DATA Hz per troop while alive (target 20) | viewer frames | troops CPU | manager CPU |
+|-------:|------------------------------------------:|--------------:|-----------:|------------:|
+| 10 | 17.4 → **20.0** | 33/s → 32/s | 11.2 s → **2.8 s** | 5.1 s → **2.1 s** |
+| 30 | 4.4 → **19.9** | 33/s → 31/s | 10.5 s → 5.8 s | 6.3 s → 3.9 s |
+| 60 | 1.4 → **18.2** | 33/s → 31/s | 19.0 s → 11.7 s | 10.6 s → 7.3 s |
+| 100 | 0.5 → **7.8** | **0** (1 troop stuck) → 31/s | 35.4 s → 25.0 s | 13.9 s → 11.7 s |
+
+CPU seconds include start-up; games end at different times (flag captured), so compare Hz.
+With 100 troops the single troops process is now the limit (one core): split into two
+`pygomas run` processes the same 100 troops get **15.2 Hz**. Other measurements:
+
+| Item | Before | After |
+|------|-------:|------:|
+| manager `look()` per DATA, 60 agents | 5.5 ms | 0.05 ms (identical results, tested) |
+| BDI `step()` calls per idle troop per second | 627–4 775 | ~16 |
+| BDI events per perception, 20 enemies in view | 420 | 40 |
+| JPS path (avg. of 560 random paths, 14 maps) | 54.6 ms | 4.6 ms (identical paths, tested); cached ~0.005 ms |
+| messages piled up in template-less manager behaviours (30 s, 10 troops) | ~2 000 each | 0 |
+| troops stuck for the whole game | intermittent (0–27 %) | none seen |
+
+Decisions taken while implementing (all kept backwards compatible for ASL and the Unity
+viewer): `*_in_fov` beliefs are removed when the object is no longer visible; medic/ammo packs
+are manager objects (`.cure`/`.reload` unchanged); defaults kept at 20 Hz DATA / 33 fps.
+New findings while implementing: a template-less SPADE behaviour receives every message
+(fixed in `pygomas.behaviours`); pack auto-destroy never reached the manager (wrong
+performative) so packs never expired; pack statistics were credited to the wrong team; the
+`OBJECTIVE` message could be processed before the map was loaded, losing the flag/base beliefs.
+
+Still open: M4 (manager simulation tick), pyjabber logs an XML parser exception when many
+clients disconnect at once at the end of a game (upstream).
 
 ## 1. TL;DR
 
