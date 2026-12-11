@@ -475,6 +475,15 @@ Where:
       computers (a classroom projector, for example). ``--no-web`` turns it off.
     * ``--replay <file>``: record the match in a replay file, to watch it again later with
       ``pygomas replay <file>``.
+    * ``--seed <number>``: seed of the random numbers of the game (spawn points, missed shots,
+      where packs fall). Give the same seed to ``pygomas run --seed`` (or ``"seed"`` in the
+      game file) and each troop gets its own repeatable random numbers too (``.shuffle``,
+      ``.create_control_points``, escapes). Matches with the same seed are much more alike,
+      but not identical: the troops still run at their own pace.
+    * ``--rules <file.json>``: change rules of the game, e.g.
+      ``{"speed": 2.5, "view_radius": 60, "damage": {"1": 3}}``. The names are those of
+      ``pygomas.game.Rules``; the match time is still ``-t``.
+    * ``--results <file.json>``: write the winner and the statistics of each team as JSON.
 
 2. Run the **troop agents**. This is performed by running:
 
@@ -527,6 +536,41 @@ The ASL programs are checked before any troop connects: a missing file or a synt
     “Play”. Once the battlefield is loaded, you need to specify the IP address and port where
     the Manager agent is listening. If using a local XMPP server, the default configuration is
     correct: 127.0.0.1, port 8001. This option is limited to using the default maps provided with the pyGOMAS distribution.
+
+
+Tournaments
+-----------
+``pygomas tournament`` plays every team against every other team, on every map, and on both
+sides (the attackers and the defenders of the flag). It needs no XMPP server: every match runs
+its own embedded one. Write a tournament file:
+
+::
+
+    {
+      "teams": {
+        "red":  [{"rank": "BDISoldier", "amount": 4, "asl": "red/soldier.asl"},
+                 {"rank": "BDIMedic", "asl": "red/medic.asl"}],
+        "blue": "blue/team.json"
+      },
+      "maps": ["map_01", "map_04"],
+      "match_time": 180,
+      "seed": 1,
+      "rounds": 1,
+      "output": "tournament"
+    }
+
+A team is a list of troops like one side of a game file (or the path of a JSON file with that
+list); paths are relative to the file that names them. Then:
+
+::
+
+    (pygomas)$ pygomas tournament -c tournament.json [--jobs 4] [--dry-run]
+
+A win gives 3 points, a draw 1 and a loss 0; ties are broken by wins and then by enemies
+killed. The ranking is printed at the end and written to ``tournament/ranking.json``; each
+match leaves its logs, statistics, results and replay in its own folder, so any match can be
+watched again with ``pygomas replay tournament/<match>/match.replay.gz``. ``--jobs`` plays
+several matches at the same time (as many as free CPU cores is a good choice).
 
 
 Developing the Strategy of a Team

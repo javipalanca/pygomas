@@ -115,6 +115,7 @@ def test_full_game(tmp_path):
         "manager", "--embedded-xmpp-server", "-np", "8", "-m", "map_arena",
         "-t", str(MATCH_TIME), "--port", render_port, "--stats-file", "stats/game.txt", "-v",
         "--xmpp-port", xmpp_port, "--replay", "match.replay.gz", "--web-port", web_port,
+        "--seed", "42", "--results", "results.json",
         cwd=tmp_path, log=logs["manager"],
     )  # fmt: skip
     try:
@@ -169,3 +170,7 @@ def test_full_game(tmp_path):
     assert head["map_name"] == "map_arena" and len(head["troops"]) == 8
     assert frames and result is not None and result["winner"] in (100, 200)
     assert "Web viewer at http://127.0.0.1:" + web_port in output["manager"]
+    assert head["seed"] == 42
+    results = json.loads((tmp_path / "results.json").read_text())
+    assert results["seed"] == 42 and results["winner"] == result["winner"]
+    assert sum(t["troops"] for t in results["teams"].values()) == 8

@@ -23,6 +23,7 @@ from pygomas.behaviours import CyclicBehaviour, OneShotBehaviour, PeriodicBehavi
 from pygomas.game import GameWorld, Rules
 from pygomas.game.modes import TEAM_NAMES
 from pygomas.game import replay
+from pygomas.game.results import match_results
 from . import __version__
 from .config import Config, TEAM_ALLIED, TEAM_AXIS
 from .map import TerrainMap
@@ -90,6 +91,7 @@ class Manager(AbstractAgent, Agent):
         mode=None,
         replay_path=None,
         web_viewer=None,
+        results_file=None,
     ):
         AbstractAgent.__init__(self, name, service_jid=service_jid)
         Agent.__init__(self, name, passwd, port=xmpp_port)
@@ -119,6 +121,7 @@ class Manager(AbstractAgent, Agent):
         self.replay_path = replay_path
         self.replay = None
         self.web_viewer = web_viewer
+        self.results_file = results_file
         self._viewer_events = []  # events since the last recorded frame
         self.match_init = 0.0  # wall clock when the match started
         self.game_finished = False
@@ -395,6 +398,7 @@ class Manager(AbstractAgent, Agent):
             await self.render_server.broadcast(TCP.COM, Msg.QUIT)
 
         self.print_statistics(winner_team)
+        self.write_results()
         self.close_replay()
         await self.stop()
 
@@ -432,6 +436,20 @@ class Manager(AbstractAgent, Agent):
             logger.success("Statistics written to {}".format(os.path.abspath(self.stats_file)))
         except Exception as e:
             logger.exception("COULD NOT WRITE STATISTICS TO FILE: {}".format(e))
+
+
+    def write_results(self):
+        if not self.results_file or self.world is None:
+            return
+        try:
+            folder = os.path.dirname(self.results_file)
+            if folder:
+                os.makedirs(folder, exist_ok=True)
+            with open(self.results_file, "w") as f:
+                json.dump(match_results(self.world, self.map_name), f, indent=1)
+            logger.success("Results written to {}".format(os.path.abspath(self.results_file)))
+        except (OSError, TypeError, ValueError) as e:
+            logger.error("Could not write the results to {}: {}".format(self.results_file, e))
 
 
 def _finite(value):

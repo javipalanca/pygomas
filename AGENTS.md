@@ -38,7 +38,9 @@ pygomas/
   cli.py            click entry point (manager, run, render, dump, replay, help)
   manager.py        Manager agent: XMPP adapter of the GameWorld (tick, commands, perceptions)
   game/             world.py (GameWorld: state + rules), rules.py, modes.py (CaptureTheFlag), events.py,
-                    replay.py (replay files: header + frames + result, gzip JSON lines)
+                    replay.py (replay files: header + frames + result, gzip JSON lines),
+                    results.py (results JSON of a match)
+  tournament.py     pygomas tournament: schedule, one process pair per match, ranking
   web/              viewer.py (aiohttp: page, /ws live frames, /api/replay) + static/ (canvas JS, no build step)
   server.py         TCP render server + TCP/Msg IntEnums (127.0.0.1 by default, size limits)
   protocol.py       parse_body / sent_by / bare / REPLY_TIMEOUT: safe message handling

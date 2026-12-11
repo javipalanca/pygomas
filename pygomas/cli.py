@@ -26,6 +26,7 @@ from pygomas.agents.bdifieldop import BDIFieldOp
 from pygomas.agents.bdimedic import BDIMedic
 from pygomas.agents.bdisoldier import BDISoldier
 from .manager import Manager
+from .game import Rules
 from .game.replay import read_replay
 from .web.viewer import (
     DEFAULT_HOST as DEFAULT_WEB_HOST,
@@ -195,6 +196,28 @@ def cli():
 )
 @click.option("--no-web", is_flag=True, default=False, help="Do not start the web viewer.")
 @click.option(
+    "--seed",
+    default=None,
+    type=int,
+    help="Seed of the game's random numbers (spawn points, missed shots, pack positions). "
+    "Recorded in the replay and the results.",
+)
+@click.option(
+    "--rules",
+    "rules_file",
+    default=None,
+    type=click.Path(exists=True, dir_okay=False),
+    help="JSON file that changes rules of the game, e.g. "
+    '{"speed": 2.5, "view_radius": 60, "damage": {"1": 3}}.',
+)
+@click.option(
+    "--results",
+    "results_file",
+    default=None,
+    type=click.Path(dir_okay=False),
+    help="Write the result and the statistics of the match to this JSON file.",
+)
+@click.option(
     "-v",
     "--verbose",
     count=True,
@@ -219,6 +242,9 @@ def manager(
     web_port,
     web_host,
     no_web,
+    seed,
+    rules_file,
+    results_file,
     verbose,
 ):
     """Run the manager which controls the game."""
@@ -233,6 +259,7 @@ def manager(
                 )
 
     set_verbosity(verbose)
+    rules = load_rules(rules_file)
 
     manager_agent = Manager(
         players=int(num_players),
@@ -250,6 +277,9 @@ def manager(
         xmpp_port=xmpp_port,
         replay_path=replay_path,
         web_viewer=None if no_web else WebViewer(host=web_host, port=web_port),
+        rules=rules,
+        seed=seed,
+        results_file=results_file,
     )
 
     async def main(agent):
@@ -297,7 +327,14 @@ def manager(
     count=True,
     help="Show verbose debug level: -v level 1, -vv level 2, -vvv level 3, -vvvv level 4",
 )
-def run(game, map_path, xmpp_port, verbose):
+@click.option(
+    "--seed",
+    default=None,
+    type=int,
+    help='Seed of the troops\' random numbers (default: "seed" of the game file, or none). '
+    "Every troop gets its own sequence.",
+)
+def run(game, map_path, xmpp_port, verbose, seed):
     """Run a JSON game file with the player's definition."""
 
     set_verbosity(verbose)
@@ -318,6 +355,7 @@ def run(game, map_path, xmpp_port, verbose):
         "xmpp_port": 5222,
         "axis": [],
         "allied": [],
+        "seed": None,
     }
     for key in default.keys():
         if key not in config:
@@ -325,6 +363,10 @@ def run(game, map_path, xmpp_port, verbose):
 
     host = config["host"]
     port = xmpp_port if xmpp_port is not None else int(config["xmpp_port"])
+    if seed is None and config["seed"] is not None:
+        seed = int(config["seed"])
+    if seed is not None:
+        random.seed(seed)  # for Python code of the players that uses the random module
     manager_jid = "{}@{}".format(config["manager"], host)
     service_jid = "{}@{}".format(config["service"], host)
 
@@ -332,13 +374,13 @@ def run(game, map_path, xmpp_port, verbose):
 
     for troop in config["axis"]:
         new_troops = create_troops(
-            troop, host, manager_jid, service_jid, map_path, team=TEAM_AXIS, port=port
+            troop, host, manager_jid, service_jid, map_path, team=TEAM_AXIS, port=port, seed=seed
         )
         troops += new_troops
 
     for troop in config["allied"]:
         new_troops = create_troops(
-            troop, host, manager_jid, service_jid, map_path, team=TEAM_ALLIED, port=port
+            troop, host, manager_jid, service_jid, map_path, team=TEAM_ALLIED, port=port, seed=seed
         )
         troops += new_troops
 
@@ -346,7 +388,7 @@ def run(game, map_path, xmpp_port, verbose):
     return 0
 
 
-def create_troops(troop, host, manager_jid, service_jid, map_path, team, port=5222):
+def create_troops(troop, host, manager_jid, service_jid, map_path, team, port=5222, seed=None):
     this_dir, _ = os.path.split(__file__)
     asl_path = f"{this_dir}{os.sep}ASL{os.sep}"
     asl = {
@@ -386,6 +428,7 @@ def create_troops(troop, host, manager_jid, service_jid, map_path, team, port=52
                 manager_jid=manager_jid,
                 service_jid=service_jid,
                 port=port,
+                **({"seed": seed} if seed is not None else {}),
             )
         except AslProgramError as e:
             # Reported before any troop connects, with the line of each problem.
@@ -491,6 +534,59 @@ def replay(file, log, fps, maps, web_port, web_host):
 
 
 @cli.command()
+@click.option(
+    "-c",
+    "--config",
+    "config_file",
+    required=True,
+    type=click.Path(exists=True, dir_okay=False),
+    help="Tournament file (JSON). Run 'pygomas help tournament' to see an example.",
+)
+@click.option(
+    "-j",
+    "--jobs",
+    default=1,
+    type=click.IntRange(1, 64),
+    help="Matches played at the same time (default=1). Each one uses its own XMPP server.",
+)
+@click.option("--dry-run", is_flag=True, help="Only list the matches.")
+def tournament(config_file, jobs, dry_run):
+    """Play every team against every other team, on every map and on both sides."""
+    from . import tournament as tour
+
+    try:
+        config = tour.load_tournament(config_file)
+    except tour.TournamentError as e:
+        raise click.ClickException(str(e)) from None
+    matches = config.matches()
+    click.echo(
+        "{} teams, {} maps, {} round(s): {} matches of {} s".format(
+            len(config.teams), len(config.maps), config.rounds, len(matches), config.match_time
+        )
+    )
+    if dry_run:
+        for match in matches:
+            click.echo("  {}  (seed {})".format(match.name, match.seed))
+        return
+
+    def report(match, row, total):
+        if row["error"]:
+            outcome = click.style("error: " + row["error"], fg="red")
+        else:
+            outcome = "{} wins ({})".format(row["winner"], row["reason"]) if row["winner"] else (
+                "draw ({})".format(row["reason"])
+            )
+        click.echo("[{}/{}] {}: {}".format(match.number, total, match.name, outcome))
+
+    rows, standings = tour.run_tournament(config, jobs=jobs, on_result=report)
+    click.echo()
+    click.echo(tour.format_ranking(standings))
+    click.echo("\nResults, logs and replays in {}".format(config.output))
+    if any(row["error"] for row in rows):
+        raise SystemExit(1)
+
+
+@cli.command()
 @click.argument("subcommand")
 @click.pass_context
 def help(ctx, subcommand):
@@ -502,6 +598,11 @@ def help(ctx, subcommand):
         click.echo(subcommand_obj.get_help(ctx))
         click.echo("Game config JSON example: ")
         click.echo(help_config)
+    elif subcommand == "tournament":
+        from . import tournament as tour
+
+        click.echo(subcommand_obj.get_help(ctx))
+        click.echo(tour.__doc__)
     else:
         click.echo(subcommand_obj.get_help(ctx))
 
@@ -517,6 +618,20 @@ async def serve_replay(path, host, port):
         await asyncio.Event().wait()
     finally:
         await viewer.stop()
+
+
+def load_rules(path):
+    """Rules of the game, with the changes of a JSON file (None: the default rules)."""
+    if path is None:
+        return None
+    try:
+        with open(path) as f:
+            values = json.load(f)
+        if isinstance(values, dict) and "match_time" in values:
+            raise ValueError("the match time is given with -t/--match-time, not in the rules")
+        return Rules.from_dict(values)
+    except (OSError, TypeError, ValueError) as e:
+        raise click.ClickException("{}: {}".format(path, e)) from None
 
 
 def run_spade(main, **kwargs):

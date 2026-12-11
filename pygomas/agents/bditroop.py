@@ -96,9 +96,13 @@ class BDITroop(AbstractAgent, BDIAgent):
         service_jid="cservice@localhost",
         velocity_value=3,
         *args,
+        seed=None,
         **kwargs,
     ):
         AbstractAgent.__init__(self, jid, team=team, service_jid=service_jid)
+        # Random numbers of this troop (ASL .shuffle, control points, escapes...). With a seed
+        # each troop gets its own sequence, whatever the other troops do.
+        self.rng = random.Random("{}:{}".format(seed, jid)) if seed is not None else random.Random()
         # The bdi.* events (BDI inspector of the web interface) cost time in every cycle:
         # off unless asked for with trace=True.
         kwargs.setdefault("trace", False)
@@ -257,7 +261,7 @@ class BDITroop(AbstractAgent, BDIAgent):
                 for j in range(center_z - radius, center_z + radius)
                 if self.map.can_walk(i, j)
             ]
-            control_points = random.sample(possible_positions, n)
+            control_points = self.rng.sample(possible_positions, n)
             logger.info("[{}] Control points: {}".format(self.jid.local, control_points))
             return tuple(control_points)
 
@@ -265,14 +269,14 @@ class BDITroop(AbstractAgent, BDIAgent):
         def _shuffle(a_tuple):
             """Randomly shuffle a tuple"""
             a_list = list(a_tuple)
-            random.shuffle(a_list)
+            self.rng.shuffle(a_list)
             return tuple(a_list)
 
         @actions.add_function(".random_shift", (tuple))
         def _random_shift(a_tuple):
             """Randomly shift a tuple"""
             rotated = deque(a_tuple)
-            rotated.rotate(random.randint(-10, 10))
+            rotated.rotate(self.rng.randint(-10, 10))
             return tuple(rotated)
 
         @actions.add(".goto", 1)
@@ -686,7 +690,7 @@ class BDITroop(AbstractAgent, BDIAgent):
         """
         for _ in range(100):
             destination = self.movement.calculate_new_destination(
-                radius_x=ESCAPE_RADIUS, radius_y=ESCAPE_RADIUS
+                radius_x=ESCAPE_RADIUS, radius_y=ESCAPE_RADIUS, rng=self.rng
             )
             if self.check_static_position(destination.x, destination.z):
                 self.goto(destination.x, destination.y, destination.z)

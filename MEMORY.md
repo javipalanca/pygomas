@@ -8,8 +8,8 @@ replace stale entries instead of appending history (that belongs in `HISTORY.rst
 - 0.7.0 direction (approved, `docs/architecture.md`): the manager is the referee (`GameWorld`),
   troops send commands and mirror their body; web viewer as main viewer (pygame kept);
   replays; seeds + tournaments; later, game rules as a BDI program of the manager
-  (`GameMode` hooks + world operations prepare it). Steps 1–3 done (web viewer +
-  replays); 4 (seeds, tournament) next.
+  (`GameMode` hooks + world operations prepare it). Steps 1–4 done (web viewer,
+  replays, seeds, results, tournament). Next: `BDIGameMode` / more modes when asked.
 - Stability/speed plan (`docs/improvement_plan.md`) Phases 1–3 done.
 
 ## Verified facts (don't re-investigate)
@@ -37,10 +37,10 @@ replace stale entries instead of appending history (that belongs in `HISTORY.rst
 
 ## Known issues / tech debt
 - No automated test for Ctrl+C or for the barrier.
-- `Rules` and `--seed` are not exposed in the CLI/game file yet (step 4).
+- Same seed ≠ identical match: troops run at their own pace (XMPP timing).
 - A troop's class comes from its INIT (`eclass`); a tournament should check it against the
   game file.
 
 ## Next steps
-1. Step 4: `--seed`, results file, `pygomas tournament`.
+1. Phases 4–5 of `docs/improvement_plan.md` (optional `--web` diagnostics, release 0.7.0).
 2. Release pyjabber with the fix, require it, drop the test/benchmark filters.

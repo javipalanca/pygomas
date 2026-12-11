@@ -37,6 +37,13 @@ New:
   rules, seed, troops, every frame and the result), and ``pygomas replay FILE`` plays it in the
   web viewer (pause, speed, seek). ``pygomas replay --log`` still plays old dump files with
   pygame.
+* ``pygomas manager --seed N`` and ``pygomas run --seed N`` (or ``"seed"`` in the game file):
+  repeatable random numbers in the world and in each troop (its own ``rng``).
+* ``pygomas manager --rules FILE`` changes the rules (speed, view, damage...), and
+  ``--results FILE`` writes the result and the statistics as JSON.
+* ``pygomas tournament -c FILE``: every team against every other one, on every map and on both
+  sides, with points, ranking, and the logs and replay of every match (``--jobs`` to play
+  several at once).
 * Map files may add a 6th value to ``pygomas_allied_base``/``pygomas_axis_base``: ``0`` hides
   that base in the viewers.
 
