@@ -51,11 +51,13 @@ JOIN_RETRY = 2.0
 
 ARG_TEAM = 0
 
-CLASS_NONE = 0
-CLASS_SOLDIER = 1
-CLASS_MEDIC = 2
-CLASS_ENGINEER = 3
-CLASS_FIELDOPS = 4
+from pygomas.config import (  # noqa: E402,F401  (re-exported: old imports)
+    CLASS_NONE,
+    CLASS_SOLDIER,
+    CLASS_MEDIC,
+    CLASS_ENGINEER,
+    CLASS_FIELDOPS,
+)
 
 MV_OK = 0
 MV_CANNOT_GET_POSITION = 1

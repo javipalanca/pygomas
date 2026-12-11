@@ -10,19 +10,14 @@ from pygomas.agents.agent import AbstractAgent, LONG_RECEIVE_WAIT
 from pygomas.ontology import Action, Performative, Belief
 from pygomas.utils.vector import Vector3D
 
-PACK_NONE: int = 1000
-PACK_MEDICPACK: int = 1001
-PACK_AMMOPACK: int = 1002
-PACK_OBJPACK: int = 1003
-
-PACK_NAME = {
-    PACK_NONE: "NONE",
-    PACK_MEDICPACK: "MEDIC",
-    PACK_AMMOPACK: "AMMO",
-    PACK_OBJPACK: "OBJ",
-}
-
-PACK_AUTODESTROY_TIMEOUT: int = 25
+from pygomas.config import (  # noqa: E402,F401  (re-exported: old imports)
+    PACK_AMMOPACK,
+    PACK_AUTODESTROY_TIMEOUT,
+    PACK_MEDICPACK,
+    PACK_NAME,
+    PACK_NONE,
+    PACK_OBJPACK,
+)
 
 
 class Pack(AbstractAgent, Agent):
