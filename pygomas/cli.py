@@ -1,6 +1,8 @@
 # -*- coding: utf-8 -*-
 
 """Console script for pygomas."""
+
+import asyncio
 import logging
 import os
 import random
@@ -24,6 +26,12 @@ from pygomas.agents.bdifieldop import BDIFieldOp
 from pygomas.agents.bdimedic import BDIMedic
 from pygomas.agents.bdisoldier import BDISoldier
 from .manager import Manager
+from .game.replay import read_replay
+from .web.viewer import (
+    DEFAULT_HOST as DEFAULT_WEB_HOST,
+    DEFAULT_PORT as DEFAULT_WEB_PORT,
+    WebViewer,
+)
 
 EMBEDDED_XMPP_DOMAIN = "localhost"
 
@@ -90,9 +98,7 @@ def cli():
     default="cmanager@localhost",
     help="XMPP manager's JID (default=cmanager@localhost).",
 )
-@click.option(
-    "-p", "--password", default="secret", help="Manager's password (default=secret)."
-)
+@click.option("-p", "--password", default="secret", help="Manager's password (default=secret).")
 @click.option(
     "-np",
     "--num-players",
@@ -100,9 +106,7 @@ def cli():
     required=True,
     type=int,
 )
-@click.option(
-    "-m", "--map", "map_name", default="map_01", help="Map name (default=map_01)."
-)
+@click.option("-m", "--map", "map_name", default="map_01", help="Map name (default=map_01).")
 @click.option(
     "-mp",
     "--map-path",
@@ -126,8 +130,7 @@ def cli():
     "-t",
     "--match-time",
     default=360,
-    help="Max time in seconds for a match, counted once every player has joined "
-    "(default=360).",
+    help="Max time in seconds for a match, counted once every player has joined (default=360).",
     type=int,
 )
 @click.option(
@@ -170,6 +173,28 @@ def cli():
     "All JIDs must then be '<name>@localhost'.",
 )
 @click.option(
+    "--replay",
+    "replay_path",
+    default=None,
+    help="Record the match in this replay file (gzip JSON lines). "
+    "Watch it later with 'pygomas replay FILE'.",
+    type=click.Path(dir_okay=False, writable=True),
+)
+@click.option(
+    "--web-port",
+    default=DEFAULT_WEB_PORT,
+    help="Port of the web viewer (default={}). Open http://<web-host>:<port>/ "
+    "in a browser to watch the match.".format(DEFAULT_WEB_PORT),
+    type=int,
+)
+@click.option(
+    "--web-host",
+    default=DEFAULT_WEB_HOST,
+    help="Address of the web viewer (default=127.0.0.1, only this machine). "
+    "Use 0.0.0.0 to show the match to other machines (a classroom projector...).",
+)
+@click.option("--no-web", is_flag=True, default=False, help="Do not start the web viewer.")
+@click.option(
     "-v",
     "--verbose",
     count=True,
@@ -190,6 +215,10 @@ def manager(
     render_host,
     xmpp_port,
     embedded_xmpp_server,
+    replay_path,
+    web_port,
+    web_host,
+    no_web,
     verbose,
 ):
     """Run the manager which controls the game."""
@@ -219,6 +248,8 @@ def manager(
         stats_file=stats_file,
         render_host=render_host,
         xmpp_port=xmpp_port,
+        replay_path=replay_path,
+        web_viewer=None if no_web else WebViewer(host=web_host, port=web_port),
     )
 
     async def main(agent):
@@ -257,7 +288,7 @@ def manager(
 @click.option(
     "--xmpp-port",
     default=None,
-    help="Port of the XMPP server (default: \"xmpp_port\" of the game file, or 5222).",
+    help='Port of the XMPP server (default: "xmpp_port" of the game file, or 5222).',
     type=int,
 )
 @click.option(
@@ -276,9 +307,7 @@ def run(game, map_path, xmpp_port, verbose):
             config = json.load(f)
     except json.decoder.JSONDecodeError:
         click.echo(
-            "{} must be a valid JSON file. Run pygomas help run to see an example.".format(
-                game
-            )
+            "{} must be a valid JSON file. Run pygomas help run to see an example.".format(game)
         )
         return -1
 
@@ -342,9 +371,7 @@ def create_troops(troop, host, manager_jid, service_jid, map_path, team, port=52
         try:
             agent_asl = troop["asl"] if "asl" in troop else asl[troop["rank"]]
         except KeyError:
-            click.secho(
-                f"No valid ASL file provided for agent {name}", fg="red", err=True
-            )
+            click.secho(f"No valid ASL file provided for agent {name}", fg="red", err=True)
             raise click.Abort() from None
 
         if not os.path.isfile(agent_asl):
@@ -411,9 +438,10 @@ def dump(ip, port, log):
 
 
 @cli.command()
+@click.argument("file", required=False, type=click.Path(exists=True, dir_okay=False))
 @click.option(
     "--log",
-    help="The file that contains the battle to visualize.",
+    help="An old dump file (pygomas dump) to replay with the pygame render.",
     type=click.Path(exists=True),
 )
 @click.option(
@@ -424,11 +452,41 @@ def dump(ip, port, log):
     type=float,
 )
 @click.option("--maps", default=None, help="The path to your custom maps directory.")
-def replay(log, fps, maps):
-    """Replay a game play from a file."""
-    viewer = renderlite.Render(
-        maps=maps, dump=False, replay=True, log=log, wait_fps=fps
-    )
+@click.option(
+    "--web-port",
+    default=DEFAULT_WEB_PORT,
+    help="Port of the web viewer (default={}).".format(DEFAULT_WEB_PORT),
+    type=int,
+)
+@click.option("--web-host", default=DEFAULT_WEB_HOST, help="Address of the web viewer.")
+def replay(file, log, fps, maps, web_port, web_host):
+    """Watch a replay file (recorded with 'pygomas manager --replay FILE') in the browser.
+
+    With --log, replay an old dump file with the pygame render instead.
+    """
+    if file is None and log is None:
+        raise click.UsageError("Give a replay FILE (or --log for an old dump file).")
+    if file is not None:
+        try:
+            head, frames, result = read_replay(file)
+        except (OSError, ValueError) as e:
+            raise click.ClickException(str(e)) from None
+        click.echo(
+            "{}: {} on {}, {} troops, {} frames, {}".format(
+                file,
+                head["mode"],
+                head["map_name"],
+                len(head["troops"]),
+                len(frames),
+                "winner: {}".format(result["winner"]) if result else "unfinished",
+            )
+        )
+        try:
+            asyncio.run(serve_replay(file, web_host, web_port))
+        except KeyboardInterrupt:
+            pass
+        return
+    viewer = renderlite.Render(maps=maps, dump=False, replay=True, log=log, wait_fps=fps)
     viewer.main()
 
 
@@ -446,6 +504,19 @@ def help(ctx, subcommand):
         click.echo(help_config)
     else:
         click.echo(subcommand_obj.get_help(ctx))
+
+
+async def serve_replay(path, host, port):
+    viewer = WebViewer.from_replay(path, host=host, port=port)
+    try:
+        await viewer.start()
+    except OSError as e:
+        raise click.ClickException("Cannot start the web viewer: {}".format(e)) from None
+    click.echo("Open {} in a browser (Ctrl+C to quit)".format(viewer.url))
+    try:
+        await asyncio.Event().wait()
+    finally:
+        await viewer.stop()
 
 
 def run_spade(main, **kwargs):

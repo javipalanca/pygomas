@@ -92,8 +92,8 @@ def game(n, match_time, map_name, keep):
         [
             "manager", "--embedded-xmpp-server", "-np", str(total), "-m", map_name,
             "-t", str(match_time), "--port", str(free_port()), "--xmpp-port", str(xmpp),
-            "--stats-file", "stats.txt", "-v",
-        ],
+            "--stats-file", "stats.txt", "-v", "--no-web",
+        ] + (["--replay", "match.replay.gz"] if keep else []),
         workdir,
         "manager.log",
     )  # fmt: skip
@@ -147,7 +147,7 @@ def main():
     parser.add_argument("--troops", type=int, nargs="+", default=[10, 30, 60])
     parser.add_argument("--time", type=int, default=30, help="match time in seconds")
     parser.add_argument("--map", default="map_01")
-    parser.add_argument("--keep", action="store_true", help="keep the logs of every game")
+    parser.add_argument("--keep", action="store_true", help="keep the logs (and a replay) of every game")
     parser.add_argument("--json", help="also write the rows to this JSON file")
     args = parser.parse_args()
 

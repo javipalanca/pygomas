@@ -22,6 +22,7 @@ from pygomas.agents.service import ServiceAgent
 from pygomas.behaviours import CyclicBehaviour, OneShotBehaviour, PeriodicBehaviour
 from pygomas.game import GameWorld, Rules
 from pygomas.game.modes import TEAM_NAMES
+from pygomas.game import replay
 from . import __version__
 from .config import Config, TEAM_ALLIED, TEAM_AXIS
 from .map import TerrainMap
@@ -87,6 +88,8 @@ class Manager(AbstractAgent, Agent):
         rules=None,
         seed=None,
         mode=None,
+        replay_path=None,
+        web_viewer=None,
     ):
         AbstractAgent.__init__(self, name, service_jid=service_jid)
         Agent.__init__(self, name, passwd, port=xmpp_port)
@@ -112,6 +115,11 @@ class Manager(AbstractAgent, Agent):
         self.mode = mode
         self.map = TerrainMap()
         self.world = None
+        # Replay file (written if replay_path is given) and web viewer (if any)
+        self.replay_path = replay_path
+        self.replay = None
+        self.web_viewer = web_viewer
+        self._viewer_events = []  # events since the last recorded frame
         self.match_init = 0.0  # wall clock when the match started
         self.game_finished = False
         self._last_frame = 0.0
@@ -131,9 +139,13 @@ class Manager(AbstractAgent, Agent):
         return len(self.agents)
 
     async def stop(self):
+        self.close_replay()
         if self.render_server is not None:
             await self.render_server.stop()
             self.render_server = None
+        if self.web_viewer is not None:
+            await self.web_viewer.stop()
+            self.web_viewer = None
         coros = [super().stop()]
         if self.service_agent is not None:
             coros.append(self.service_agent.stop())
@@ -162,6 +174,8 @@ class Manager(AbstractAgent, Agent):
         await self.service_agent.start(auto_register=True)
         self.register_service(ServiceOnto.MANAGEMENT)
         await self.render_server.start()
+        if self.web_viewer is not None:
+            await self.web_viewer.start()
 
     # ------------------------------------------------------------------ joining
 
@@ -212,6 +226,7 @@ class Manager(AbstractAgent, Agent):
             await behaviour.send(msg)
             logger.success("Manager: Sending notification to fight to: " + troop.name)
         world.start()
+        self.open_replay()
         for troop in world.troops.values():
             msg = Message(to=troop.name)
             msg.set_metadata(str(Performative.PERFORMATIVE), str(Performative.OBJECTIVE))
@@ -279,7 +294,7 @@ class Manager(AbstractAgent, Agent):
         if self.game_finished:
             return
         started = time.perf_counter()
-        world.step()
+        events = world.step()
         if world.perception_due() or world.finished:
             await self.send_perceptions(behaviour)
         elapsed = time.perf_counter() - started
@@ -287,6 +302,7 @@ class Manager(AbstractAgent, Agent):
         self.tick_seconds += elapsed
         self.tick_max = max(self.tick_max, elapsed)
         self.send_frame()
+        self.record_frame(events, force=world.finished)
         if world.finished:
             await self.inform_game_finished(winner_name(world.result["winner"]), behaviour)
 
@@ -313,6 +329,52 @@ class Manager(AbstractAgent, Agent):
             if server.is_ready(task):
                 server.send_msg_to_render_engine(task, TCP.AGL, msg)
 
+    # ------------------------------------------------------------------ replay and web
+
+    def open_replay(self):
+        head = replay.header(self.world, self.map_name)
+        if self.web_viewer is not None:
+            self.web_viewer.set_header(head)
+        if self.replay_path:
+            try:
+                self.replay = replay.ReplayWriter(self.replay_path, head)
+                logger.success("Manager: recording the match in {}".format(self.replay_path))
+            except OSError as e:
+                logger.error("Manager: cannot write the replay {}: {}".format(self.replay_path, e))
+
+    def record_frame(self, events, force=False):
+        """Record a frame (replay and web viewer) every ``perception_every`` ticks."""
+        if self.replay is None and self.web_viewer is None:
+            return
+        self._viewer_events.extend(e for e in events if e.kind in replay.VIEWER_EVENTS)
+        if not force and self.world.tick % self.rules.perception_every:
+            return
+        data = replay.frame(self.world.snapshot(), self._viewer_events)
+        self._viewer_events = []
+        if self.replay is not None:
+            self.replay.write_frame(data)
+        if self.web_viewer is not None:
+            self.web_viewer.publish(data)
+
+    def close_replay(self):
+        result = self.world.result if self.world is not None else None
+        if self.replay is not None:
+            self.replay.close(result)
+            logger.success(
+                "Manager: replay saved in {} ({} frames)".format(
+                    self.replay_path, self.replay.frames
+                )
+            )
+            self.replay = None
+        viewer = self.web_viewer
+        if (
+            viewer is not None
+            and viewer.result is None
+            and self.world is not None
+            and self.world.started
+        ):
+            viewer.finish(result)
+
     # ------------------------------------------------------------------ the end
 
     async def inform_game_finished(self, winner_team, behaviour):
@@ -333,6 +395,7 @@ class Manager(AbstractAgent, Agent):
             await self.render_server.broadcast(TCP.COM, Msg.QUIT)
 
         self.print_statistics(winner_team)
+        self.close_replay()
         await self.stop()
 
     def print_statistics(self, winner_team):

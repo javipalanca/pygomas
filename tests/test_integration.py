@@ -12,8 +12,11 @@ import socket
 import subprocess
 import sys
 import time
+import urllib.request
 
 import pytest
+
+from pygomas.game.replay import read_replay
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(240)]
 
@@ -85,6 +88,7 @@ def free_xmpp_port():
 
 def test_full_game(tmp_path):
     render_port = str(free_port())
+    web_port = str(free_port())
     xmpp_port = str(free_xmpp_port())  # does not clash with a local XMPP server
 
     team = [
@@ -110,12 +114,15 @@ def test_full_game(tmp_path):
     manager = pygomas(
         "manager", "--embedded-xmpp-server", "-np", "8", "-m", "map_arena",
         "-t", str(MATCH_TIME), "--port", render_port, "--stats-file", "stats/game.txt", "-v",
-        "--xmpp-port", xmpp_port,
+        "--xmpp-port", xmpp_port, "--replay", "match.replay.gz", "--web-port", web_port,
         cwd=tmp_path, log=logs["manager"],
     )  # fmt: skip
     try:
         wait_for_port(int(xmpp_port))
         wait_for_port(int(render_port))
+        wait_for_port(int(web_port))
+        with urllib.request.urlopen(f"http://127.0.0.1:{web_port}/api/mode", timeout=5) as r:
+            assert json.load(r) == {"mode": "live"}
         replay = str(tmp_path / "game.replay")
         dump = pygomas("dump", "--port", render_port, "--log", replay, cwd=tmp_path, log=logs["dump"])
         # pygame render, drawing for real (headless SDL)
@@ -157,3 +164,8 @@ def test_full_game(tmp_path):
     assert "Winner Team" in (tmp_path / "stats" / "game.txt").read_text()
     assert (tmp_path / "game.replay").stat().st_size > 0
     assert "Closing..." in output["render"]
+    # The manager recorded the match for the web viewer.
+    head, frames, result = read_replay(str(tmp_path / "match.replay.gz"))
+    assert head["map_name"] == "map_arena" and len(head["troops"]) == 8
+    assert frames and result is not None and result["winner"] in (100, 200)
+    assert "Web viewer at http://127.0.0.1:" + web_port in output["manager"]

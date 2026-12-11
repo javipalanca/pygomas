@@ -112,6 +112,8 @@ class TerrainMap:
         self.allied_base.init.z = int(tokens[2]) * MAP_SCALE  # z1
         self.allied_base.end.x = int(tokens[3]) * MAP_SCALE  # x2
         self.allied_base.end.z = int(tokens[4]) * MAP_SCALE  # z2
+        # optional 6th token: whether viewers draw the base
+        self.allied_base.draw = len(tokens) < 6 or tokens[5] != "0"
         logger.info(
             f" ALLIED BASE: ({self.allied_base.init.x}, {self.allied_base.init.z})"
             f" ({self.allied_base.end.x}, {self.allied_base.end.z})"
@@ -123,6 +125,8 @@ class TerrainMap:
         self.axis_base.init.z = int(tokens[2]) * MAP_SCALE  # z1
         self.axis_base.end.x = int(tokens[3]) * MAP_SCALE  # x2
         self.axis_base.end.z = int(tokens[4]) * MAP_SCALE  # z2
+        # optional 6th token: whether viewers draw the base
+        self.axis_base.draw = len(tokens) < 6 or tokens[5] != "0"
         logger.info(
             f" AXIS BASE: ({self.axis_base.init.x}, {self.axis_base.init.z}) "
             f"({self.axis_base.end.x}, {self.axis_base.end.z})"

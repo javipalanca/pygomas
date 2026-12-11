@@ -470,6 +470,11 @@ Where:
       ``--embedded-xmpp-server`` it moves the embedded server too, so several matches can run on
       one computer. Give the same ``--xmpp-port`` (or ``"xmpp_port"`` in the JSON file) to
       ``pygomas run``.
+    * ``--web-port <port>`` / ``--web-host <address>``: the web viewer (see below). It listens on
+      ``http://127.0.0.1:8002/`` by default; ``--web-host 0.0.0.0`` shows the match to other
+      computers (a classroom projector, for example). ``--no-web`` turns it off.
+    * ``--replay <file>``: record the match in a replay file, to watch it again later with
+      ``pygomas replay <file>``.
 
 2. Run the **troop agents**. This is performed by running:
 
@@ -484,9 +489,23 @@ Where:
 The ASL programs are checked before any troop connects: a missing file or a syntax error stops
 ``pygomas run`` with the file and the line of each problem.
 
-3. Run the **render engine**. As explained above, there are three alternative render engines you can use to view the match:
+3. Watch the match. The simplest way is the **web viewer**: open ``http://127.0.0.1:8002/`` in a
+   browser while the manager runs (nothing else to install or launch). It shows the map, the
+   troops with their health and ammunition, the shots, the view cones (optional) and a list of
+   what happens (kills, the flag...). Any number of browsers can watch the same match.
 
-    a) Launch the pyGOMAS render:
+   To watch a recorded match (``pygomas manager --replay match.replay.gz``):
+
+   ::
+
+       (pygomas)$ pygomas replay match.replay.gz [--web-port <port>]
+
+   and open the address it prints. A replay can be paused, played faster or slower and moved
+   to any moment of the match.
+
+   The other **render engines** connect to the manager through TCP (port 8001):
+
+    a) Launch the pyGOMAS (pygame) render:
         ::
 
             (pygomas)$ pygomas render [--ip <IP_address>] [--port <port_number>] [--maps <path>] [--log <logfile>]

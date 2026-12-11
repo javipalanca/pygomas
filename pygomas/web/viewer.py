@@ -1,0 +1,167 @@
+"""Web viewer server (aiohttp, already a dependency of SPADE).
+
+Live: the manager calls :meth:`WebViewer.set_header` when the match starts,
+:meth:`WebViewer.publish` with every frame and :meth:`WebViewer.finish` at the end; every
+open page gets them through a WebSocket. Replay: :meth:`WebViewer.from_replay` serves a
+replay file, and the page plays it (pause, speed, seek).
+
+It listens on 127.0.0.1 by default. Pages only read: there is nothing to send to the game.
+"""
+
+import asyncio
+import json
+import os
+
+from aiohttp import WSMsgType, web
+from loguru import logger
+
+STATIC = os.path.join(os.path.dirname(__file__), "static")
+ASSETS = os.path.join(os.path.dirname(os.path.dirname(__file__)), "assets")
+DEFAULT_HOST = "127.0.0.1"
+DEFAULT_PORT = 8002
+# Frames waiting for a slow page before older ones are dropped
+CLIENT_QUEUE = 8
+
+
+def _dumps(obj):
+    return json.dumps(obj, separators=(",", ":"))
+
+
+class WebViewer:
+    def __init__(self, host=DEFAULT_HOST, port=DEFAULT_PORT):
+        self.host = host
+        self.port = port
+        self.header = None
+        self.last_frame = None
+        self.result = None
+        self.replay_path = None
+        self._clients = set()
+        self._runner = None
+        self.app = web.Application()
+        self.app.add_routes(
+            [
+                web.get("/", self._index),
+                web.get("/api/mode", self._mode),
+                web.get("/api/replay", self._replay),
+                web.get("/ws", self._websocket),
+                web.static("/static", STATIC),
+                web.static("/assets", ASSETS),
+            ]
+        )
+
+    @classmethod
+    def from_replay(cls, path, host=DEFAULT_HOST, port=DEFAULT_PORT):
+        viewer = cls(host, port)
+        viewer.replay_path = os.path.abspath(path)
+        return viewer
+
+    @property
+    def url(self):
+        return "http://{}:{}/".format(self.host, self.port)
+
+    async def start(self):
+        self._runner = web.AppRunner(self.app, access_log=None)
+        await self._runner.setup()
+        site = web.TCPSite(self._runner, self.host, self.port)
+        await site.start()
+        if self.port == 0:  # an ephemeral port: find which one
+            self.port = site._server.sockets[0].getsockname()[1]
+        logger.success("Web viewer at {}".format(self.url))
+
+    async def stop(self, grace=1.0):
+        # Let open pages get what is queued (the end of the match) before closing
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + grace
+        while loop.time() < deadline and self._queued():  # noqa: ASYNC110 (bounded)
+            await asyncio.sleep(0.05)
+        for ws in list(self._clients):
+            await ws.close()
+        if self._runner is not None:
+            await self._runner.cleanup()
+            self._runner = None
+
+    def _queued(self):
+        return any(not ws.pygomas_queue.empty() for ws in self._clients)
+
+    # ------------------------------------------------------------------ live
+
+    def set_header(self, header):
+        self.header = header
+        self._broadcast({"type": "header", "header": header})
+
+    def publish(self, frame):
+        self.last_frame = frame
+        self._broadcast({"type": "frame", "frame": frame})
+
+    def finish(self, result):
+        self.result = result
+        self._broadcast({"type": "end", "result": result})
+
+    def _broadcast(self, message):
+        if not self._clients:
+            return
+        text = _dumps(message)
+        for ws in list(self._clients):
+            queue = ws.pygomas_queue
+            if queue.full():
+                try:
+                    queue.get_nowait()  # a slow page skips frames, it never slows the game
+                except asyncio.QueueEmpty:
+                    pass
+            queue.put_nowait(text)
+
+    # ------------------------------------------------------------------ routes
+
+    async def _index(self, request):
+        return web.FileResponse(os.path.join(STATIC, "index.html"))
+
+    async def _mode(self, request):
+        return web.json_response({"mode": "replay" if self.replay_path else "live"})
+
+    async def _replay(self, request):
+        if not self.replay_path:
+            raise web.HTTPNotFound()
+        # The file is gzip JSON lines: the browser inflates it (Content-Encoding).
+        response = web.FileResponse(self.replay_path)
+        response.headers["Content-Type"] = "application/x-ndjson"
+        response.headers["Content-Encoding"] = "gzip"
+        return response
+
+    async def _websocket(self, request):
+        ws = web.WebSocketResponse(heartbeat=20)
+        await ws.prepare(request)
+        ws.pygomas_queue = asyncio.Queue(maxsize=CLIENT_QUEUE)
+        self._clients.add(ws)
+        try:
+            if self.header is not None:
+                await ws.send_str(_dumps({"type": "header", "header": self.header}))
+            if self.last_frame is not None:
+                await ws.send_str(_dumps({"type": "frame", "frame": self.last_frame}))
+            if self.result is not None:
+                await ws.send_str(_dumps({"type": "end", "result": self.result}))
+            reader = asyncio.ensure_future(self._drain(ws))
+            try:
+                while not ws.closed:
+                    text = await ws.pygomas_queue.get()
+                    if text is None:  # the page left
+                        break
+                    await ws.send_str(text)
+            finally:
+                reader.cancel()
+        except (ConnectionResetError, asyncio.CancelledError):
+            pass
+        finally:
+            self._clients.discard(ws)
+        return ws
+
+    @staticmethod
+    async def _drain(ws):
+        """Read (and ignore) what the page sends, so that closing is noticed."""
+        async for msg in ws:
+            if msg.type in (WSMsgType.CLOSE, WSMsgType.ERROR):
+                break
+        await ws.close()
+        queue = ws.pygomas_queue
+        while queue.full():
+            queue.get_nowait()
+        queue.put_nowait(None)

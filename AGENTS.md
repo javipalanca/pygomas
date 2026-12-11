@@ -12,11 +12,13 @@ Three kinds of OS processes talk to each other:
 1. **Manager process** (`pygomas manager`): the `Manager` agent is the **referee**: it owns a
    `GameWorld` (`pygomas/game/`: state, `Rules`, `GameMode`) and runs it at a fixed tick
    (20/s); + `ServiceAgent` (yellow pages: who offers medic/ammo/backup per team) + a TCP
-   render server (`server.py`, port 8001, length-prefixed msgpack).
+   render server (`server.py`, port 8001, length-prefixed msgpack) + the web viewer
+   (`pygomas/web/`, aiohttp, port 8002) + an optional replay file (`--replay`).
 2. **Troops process** (`pygomas run -g game.json`): one `BDITroop` subclass per player
    (`BDISoldier`, `BDIMedic`, `BDIFieldOp`, or user classes loaded via `"rank": "module.Class"`).
    A troop is a BDI mind: it sends **commands** and mirrors its body from **perceptions**.
-3. **Render** (`pygomas render | dump | replay`): pygame or curses client of the TCP server.
+3. **Viewers**: a browser on the web viewer (main one; `pygomas replay FILE` serves a replay
+   file), or `pygomas render | dump | replay --log`: pygame or curses clients of the TCP server.
 
 All agents communicate via XMPP (SPADE 4, slixmpp). An XMPP server is needed: either
 `pygomas manager --embedded-xmpp-server` (domain `localhost`) or `spade run --host <domain>`.
@@ -35,7 +37,9 @@ Design and plan: `docs/architecture.md`.
 pygomas/
   cli.py            click entry point (manager, run, render, dump, replay, help)
   manager.py        Manager agent: XMPP adapter of the GameWorld (tick, commands, perceptions)
-  game/             world.py (GameWorld: state + rules), rules.py, modes.py (CaptureTheFlag), events.py
+  game/             world.py (GameWorld: state + rules), rules.py, modes.py (CaptureTheFlag), events.py,
+                    replay.py (replay files: header + frames + result, gzip JSON lines)
+  web/              viewer.py (aiohttp: page, /ws live frames, /api/replay) + static/ (canvas JS, no build step)
   server.py         TCP render server + TCP/Msg IntEnums (127.0.0.1 by default, size limits)
   protocol.py       parse_body / sent_by / bare / REPLY_TIMEOUT: safe message handling
   ontology.py       StrEnums: Action, Performative, Service, Belief  ← protocol vocabulary

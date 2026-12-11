@@ -8,8 +8,8 @@ replace stale entries instead of appending history (that belongs in `HISTORY.rst
 - 0.7.0 direction (approved, `docs/architecture.md`): the manager is the referee (`GameWorld`),
   troops send commands and mirror their body; web viewer as main viewer (pygame kept);
   replays; seeds + tournaments; later, game rules as a BDI program of the manager
-  (`GameMode` hooks + world operations prepare it). Steps 1–2 done; 3 (web viewer, replays)
-  and 4 (seeds, tournament) next.
+  (`GameMode` hooks + world operations prepare it). Steps 1–3 done (web viewer +
+  replays); 4 (seeds, tournament) next.
 - Stability/speed plan (`docs/improvement_plan.md`) Phases 1–3 done.
 
 ## Verified facts (don't re-investigate)
@@ -32,6 +32,9 @@ replace stale entries instead of appending history (that belongs in `HISTORY.rst
 - Speed (0.7, 60 s games on map_01): 60 troops = game time equals wall time, manager 43 % CPU,
   troops 67 %, 9.9 ms per tick, 575 perceptions/s (`benchmarks/bench_game.py`).
 
+- Web viewer: frames every `perception_every` ticks (10/s), the page interpolates; a slow
+  page drops frames (queue of 8), never slows the game. Checked with Playwright (live + replay).
+
 ## Known issues / tech debt
 - No automated test for Ctrl+C or for the barrier.
 - `Rules` and `--seed` are not exposed in the CLI/game file yet (step 4).
@@ -39,6 +42,5 @@ replace stale entries instead of appending history (that belongs in `HISTORY.rst
   game file.
 
 ## Next steps
-1. Step 3: replay files + web viewer (`pygomas replay`); step 4: `--seed`, results file,
-   `pygomas tournament`.
+1. Step 4: `--seed`, results file, `pygomas tournament`.
 2. Release pyjabber with the fix, require it, drop the test/benchmark filters.

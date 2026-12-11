@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>pyGOMAS viewer</title>
+<link rel="stylesheet" href="/static/viewer.css">
+</head>
+<body>
+<header>
+  <div class="brand">py<b>GOMAS</b></div>
+  <div class="match"><span id="map-name">—</span><span class="sep">·</span><span id="mode-name">—</span></div>
+  <div class="clock"><span id="clock">0:00</span><span class="of">/ <span id="match-time">0:00</span></span></div>
+  <div id="status" class="status connecting">connecting…</div>
+</header>
+<main>
+  <section class="board">
+    <canvas id="board" aria-label="Battlefield"></canvas>
+    <div id="banner" class="banner hidden"></div>
+  </section>
+  <aside>
+    <div class="teams">
+      <div class="team allied">
+        <h2>Allied <span class="alive" id="alive-100">0/0</span></h2>
+        <ul id="troops-100"></ul>
+      </div>
+      <div class="team axis">
+        <h2>Axis <span class="alive" id="alive-200">0/0</span></h2>
+        <ul id="troops-200"></ul>
+      </div>
+    </div>
+    <div class="feed">
+      <h2>Events</h2>
+      <ol id="events"></ol>
+    </div>
+    <div class="toggles">
+      <label><input type="checkbox" id="show-names" checked> names</label>
+      <label><input type="checkbox" id="show-bars" checked> health/ammo</label>
+      <label><input type="checkbox" id="show-fov"> view cones</label>
+      <label><input type="checkbox" id="show-shots" checked> shots</label>
+    </div>
+  </aside>
+</main>
+<footer id="controls" class="hidden">
+  <button id="play" title="Play/pause (space)">❚❚</button>
+  <select id="speed" title="Speed">
+    <option value="0.5">0.5×</option>
+    <option value="1" selected>1×</option>
+    <option value="2">2×</option>
+    <option value="4">4×</option>
+    <option value="8">8×</option>
+  </select>
+  <input id="seek" type="range" min="0" max="1000" value="0" step="1" aria-label="Seek">
+  <span id="seek-time">0:00</span>
+</footer>
+<script src="/static/viewer.js"></script>
+</body>
+</html>

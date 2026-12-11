@@ -30,6 +30,15 @@ New:
 * ``pygomas.game``: ``GameWorld``, ``Rules`` (the numbers of the game as data) and
   ``GameMode`` with ``CaptureTheFlag``; other game modes only need the mode's hooks.
 * Seeded random numbers in the world (spawns, missed shots, pack positions).
+* Web viewer, served by the manager (``http://127.0.0.1:8002/`` by default; ``--web-port``,
+  ``--web-host``, ``--no-web``): map, troops, health and ammo, shots, view cones and a feed of
+  kills and flag events, in any browser. The pygame, text and Unity renders still work.
+* Replay files: ``pygomas manager --replay FILE`` records the match (gzip JSON lines: map,
+  rules, seed, troops, every frame and the result), and ``pygomas replay FILE`` plays it in the
+  web viewer (pause, speed, seek). ``pygomas replay --log`` still plays old dump files with
+  pygame.
+* Map files may add a 6th value to ``pygomas_allied_base``/``pygomas_axis_base``: ``0`` hides
+  that base in the viewers.
 
 Fixes:
 
