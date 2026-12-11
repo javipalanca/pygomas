@@ -49,8 +49,9 @@ is a separate PR against `develop`.
 1. Dependencies: `spade>=4.3,<5`, `spade_bdi>=0.4`, `requires-python = ">=3.11,<3.15"`;
    drop `strenum` (and the `StrEnum` fallback); classifiers and CI matrix 3.11–3.14.
 2. Shutdown noise from pyjabber 0.5.2: fix upstream (pyjabber/SPADE) and require the fixed
-   version. Until then, pin `pyjabber<0.5` **or** make the test ignore only that exact
-   message; never relax the "no Traceback" rule globally.
+   version. Pinning `pyjabber<0.5` is **not** possible: SPADE 4.3.0 declares
+   `Requires-Dist: pyjabber>=0.5.0`. Until the fix is published, the integration test may
+   ignore only that exact message; never relax the "no Traceback" rule globally.
 3. FOV perception with `set_beliefs()` (and an empty list when nothing is visible), with a
    unit test that sets 3 enemies and checks the 3 beliefs. Apply decision D1.
 4. Review every other `set_belief` that may be called several times per cycle
@@ -118,6 +119,8 @@ is a separate PR against `develop`.
   (a removal and an addition of each FOV belief every tick, as 0.3.4 effectively did; more
   events).
   Recommendation: (b) for 0.7.0 so existing ASL keeps working, (a) later behind a flag.
-- **D2 – pyjabber**: fix upstream first (preferred) or pin `<0.5` temporarily.
+- **D2 – pyjabber**: fix upstream first and wait for the release (preferred), or let the
+  integration test tolerate exactly that shutdown message until the fix is published
+  (SPADE 4.3 requires `pyjabber>=0.5`, so pinning an older pyjabber is not an option).
 - **D3 – Packs inside the manager** (Phase 3.3): internal change, the ASL API stays; it changes
   what students see as agents in an XMPP client.
