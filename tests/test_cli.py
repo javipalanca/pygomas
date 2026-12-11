@@ -35,3 +35,25 @@ def test_load_class_builtin_and_custom():
 
     assert cli.load_class("BDISoldier") is BDISoldier
     assert cli.load_class("pygomas.agents.bdimedic.BDIMedic") is BDIMedic
+
+
+def run_with_asl(tmp_path, monkeypatch, asl_text=None):
+    game = {"allied": [{"rank": "BDISoldier", "name": "s", "password": "x", "asl": "t.asl"}]}
+    (tmp_path / "g.json").write_text(json.dumps(game))
+    if asl_text is not None:
+        (tmp_path / "t.asl").write_text(asl_text)
+    monkeypatch.chdir(tmp_path)  # the ASL path of the game file is relative
+    return CliRunner().invoke(cli.cli, ["run", "-g", "g.json"])
+
+
+def test_run_reports_a_missing_asl_before_connecting(tmp_path, monkeypatch):
+    result = run_with_asl(tmp_path, monkeypatch)
+    assert result.exit_code == 1
+    assert "t.asl of s_0@localhost does not exist" in result.output
+
+
+def test_run_reports_asl_errors_with_their_line(tmp_path, monkeypatch):
+    result = run_with_asl(tmp_path, monkeypatch, "+flag(F) <- .goto(F\n")
+    assert result.exit_code == 1
+    assert "t.asl of s_0@localhost has errors" in result.output
+    assert "line 1" in result.output

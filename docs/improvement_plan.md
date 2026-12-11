@@ -1,6 +1,6 @@
 # Improvement plan after 0.6.0: stability and speed
 
-Status: **in progress** (2026-12-11). Phase 1 done; decisions D1 (b), D2 (fix upstream +
+Status: **in progress** (2026-12-11). Phases 1 and 2 done; decisions D1 (b), D2 (fix upstream +
 temporary test filter) and D3 (yes) taken. Scope: make pygomas stable, safe and fast on top of the
 releases published this week (SPADE 4.3.0, SPADE-BDI 0.4.0, SPADE-LLM 0.5.0). New game
 features are out of scope for now.
@@ -66,7 +66,7 @@ is a separate PR against `develop`.
    remove the "ignore DATA from unregistered troops" workaround only if the manager side is
    also covered (the manager is another process: keep the guard, it is cheap).
 
-### Phase 2 – Protocol and lifecycle robustness
+### Phase 2 – Protocol and lifecycle robustness ✅
 1. **Correlate request/reply**: `DataFromTroopBehaviour` sends `DATA` and then takes *any*
    message reaching its template; a late reply is read as the answer to the next request.
    Same for the `GetService/GetMedic/GetFieldops/GetBackup` one-shots when two run at once.
@@ -80,7 +80,9 @@ is a separate PR against `develop`.
    per-render bounded send queue that drops frames for slow renders instead of blocking the
    manager.
 4. **Clean lifecycle**: stop medic/ammo packs and the flag when the game ends; `pygomas run`
-   and `manager` handle Ctrl+C (SPADE 4.3 now ends cleanly) with an integration test for it;
+   and `manager` handle Ctrl+C (SPADE 4.3 now ends cleanly) with an integration test for it
+   (*checked by hand: both end in <1 s with exit code 0 and no traceback, also mid-game; no
+   automated test yet*);
    no `receive(timeout=1000000)` (objective pack).
 5. **ASL errors early**: catch `AslProgramError` when a troop loads its ASL and report file and
    line, then fail fast before the game starts instead of a silent troop.

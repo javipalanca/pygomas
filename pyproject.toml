@@ -85,7 +85,7 @@ testpaths = ["tests"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 markers = [
-    "integration: runs a real game with an embedded XMPP server (slow, uses ports 5222/5269/8001)",
+    "integration: runs a real game with an embedded XMPP server (slow, on free ports)",
 ]
 addopts = "-m 'not integration'"
 
@@ -98,10 +98,8 @@ target-version = "py311"
 extend-exclude = ["docs"]
 
 [tool.ruff.lint]
-# Start small: real errors only (syntax, undefined names, unused imports/variables).
-select = ["E9", "F"]
-# TODO: unused locals in the renders/manager are pre-existing; clean them up and drop this.
-ignore = ["F841"]
+# Real errors (syntax, undefined names, unused imports/variables), bugbear and asyncio.
+select = ["E9", "F", "B", "ASYNC"]
 
 [tool.ruff.lint.per-file-ignores]
 "pygomas/__init__.py" = ["F401"]  # eager imports kept for backwards compatibility

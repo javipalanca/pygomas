@@ -15,6 +15,8 @@ from loguru import logger
 import click
 
 import spade
+from spade.agent import ConnectionFailure
+from spade_bdi.bdi import AslProgramError
 
 from pygomas.render import renderlite
 from .config import TEAM_ALLIED, TEAM_AXIS
@@ -148,6 +150,19 @@ def cli():
     type=click.Path(dir_okay=False),
 )
 @click.option(
+    "--render-host",
+    default="127.0.0.1",
+    help="Address where the renders connect (default=127.0.0.1, only this machine). "
+    "Use 0.0.0.0 to accept renders from other machines.",
+)
+@click.option(
+    "--xmpp-port",
+    default=5222,
+    help="Client port of the XMPP server (default=5222). With --embedded-xmpp-server, its "
+    "server-to-server port is this one + 47 (5269 by default).",
+    type=int,
+)
+@click.option(
     "--embedded-xmpp-server",
     is_flag=True,
     default=False,
@@ -172,6 +187,8 @@ def manager(
     fps,
     port,
     stats_file,
+    render_host,
+    xmpp_port,
     embedded_xmpp_server,
     verbose,
 ):
@@ -200,6 +217,8 @@ def manager(
         fps=fps,
         port=port,
         stats_file=stats_file,
+        render_host=render_host,
+        xmpp_port=xmpp_port,
     )
 
     async def main(agent):
@@ -209,7 +228,14 @@ def manager(
         await agent.start()
         await spade.wait_until_finished(agent)
 
-    spade.run(main(manager_agent), embedded_xmpp_server=embedded_xmpp_server)
+    options = None
+    if embedded_xmpp_server and xmpp_port != 5222:
+        options = {"client_port": xmpp_port, "server_port": xmpp_port + 47}
+    run_spade(
+        main(manager_agent),
+        embedded_xmpp_server=embedded_xmpp_server,
+        xmpp_server_options=options,
+    )
 
     return 0
 
@@ -229,12 +255,18 @@ def manager(
     help="The path to your custom maps directory.",
 )
 @click.option(
+    "--xmpp-port",
+    default=None,
+    help="Port of the XMPP server (default: \"xmpp_port\" of the game file, or 5222).",
+    type=int,
+)
+@click.option(
     "-v",
     "--verbose",
     count=True,
     help="Show verbose debug level: -v level 1, -vv level 2, -vvv level 3, -vvvv level 4",
 )
-def run(game, map_path, verbose):
+def run(game, map_path, xmpp_port, verbose):
     """Run a JSON game file with the player's definition."""
 
     set_verbosity(verbose)
@@ -254,6 +286,7 @@ def run(game, map_path, verbose):
         "host": "localhost",
         "manager": "cmanager",
         "service": "cservice",
+        "xmpp_port": 5222,
         "axis": [],
         "allied": [],
     }
@@ -262,6 +295,7 @@ def run(game, map_path, verbose):
             config[key] = default[key]
 
     host = config["host"]
+    port = xmpp_port if xmpp_port is not None else int(config["xmpp_port"])
     manager_jid = "{}@{}".format(config["manager"], host)
     service_jid = "{}@{}".format(config["service"], host)
 
@@ -269,21 +303,21 @@ def run(game, map_path, verbose):
 
     for troop in config["axis"]:
         new_troops = create_troops(
-            troop, host, manager_jid, service_jid, map_path, team=TEAM_AXIS
+            troop, host, manager_jid, service_jid, map_path, team=TEAM_AXIS, port=port
         )
         troops += new_troops
 
     for troop in config["allied"]:
         new_troops = create_troops(
-            troop, host, manager_jid, service_jid, map_path, team=TEAM_ALLIED
+            troop, host, manager_jid, service_jid, map_path, team=TEAM_ALLIED, port=port
         )
         troops += new_troops
 
-    spade.run(run_agents(troops))
+    run_spade(run_agents(troops))
     return 0
 
 
-def create_troops(troop, host, manager_jid, service_jid, map_path, team):
+def create_troops(troop, host, manager_jid, service_jid, map_path, team, port=5222):
     this_dir, _ = os.path.split(__file__)
     asl_path = f"{this_dir}{os.sep}ASL{os.sep}"
     asl = {
@@ -311,17 +345,26 @@ def create_troops(troop, host, manager_jid, service_jid, map_path, team):
             click.secho(
                 f"No valid ASL file provided for agent {name}", fg="red", err=True
             )
-            raise click.Abort()
+            raise click.Abort() from None
 
-        new_troop = _class(
-            jid=jid,
-            passwd=troop["password"],
-            asl=agent_asl,
-            team=team,
-            map_path=map_path,
-            manager_jid=manager_jid,
-            service_jid=service_jid,
-        )
+        if not os.path.isfile(agent_asl):
+            raise click.ClickException(f"the ASL program {agent_asl} of {jid} does not exist")
+        try:
+            new_troop = _class(
+                jid=jid,
+                passwd=troop["password"],
+                asl=agent_asl,
+                team=team,
+                map_path=map_path,
+                manager_jid=manager_jid,
+                service_jid=service_jid,
+                port=port,
+            )
+        except AslProgramError as e:
+            # Reported before any troop connects, with the line of each problem.
+            raise click.ClickException(
+                f"the ASL program {agent_asl} of {jid} has errors: {e}"
+            ) from None
         new_troops.append(new_troop)
     return new_troops
 
@@ -403,6 +446,15 @@ def help(ctx, subcommand):
         click.echo(help_config)
     else:
         click.echo(subcommand_obj.get_help(ctx))
+
+
+def run_spade(main, **kwargs):
+    """``spade.run`` with a short message instead of a traceback when the XMPP server
+    cannot be reached."""
+    try:
+        spade.run(main, **kwargs)
+    except ConnectionFailure as e:
+        raise click.ClickException(str(e)) from None
 
 
 async def run_agents(troops):

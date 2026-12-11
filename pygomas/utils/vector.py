@@ -6,7 +6,9 @@ class Vector3D(object):
     def length(self):
         return math.sqrt(self.x * self.x + self.y * self.y + self.z * self.z)
 
-    def __len__(self):
+    def __abs__(self):
+        # abs(v) is its length. (It was __len__, but len() must return an int: len(v)
+        # raised TypeError, and so did using a vector as a condition.)
         return self.length()
 
     # Vector addition

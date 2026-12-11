@@ -34,7 +34,8 @@ those become BDI beliefs (`enemies_in_fov`, `friends_in_fov`, `packs_in_fov`, �
 pygomas/
   cli.py            click entry point (manager, run, render, dump, replay, help)
   manager.py        Manager agent (largest file; game logic lives here)
-  server.py         TCP render server + TCP/Msg IntEnums
+  server.py         TCP render server + TCP/Msg IntEnums (127.0.0.1 by default, size limits)
+  protocol.py       parse_body / sent_by / bare / REPLY_TIMEOUT: safe message handling
   ontology.py       StrEnums: Action, Performative, Service, Belief  ← protocol vocabulary
   config.py         constants (teams, max health/ammo…) and map data path
   map.py, stats.py  terrain map loading, end-of-game statistics
@@ -77,6 +78,9 @@ where teams meet quickly (shots, deaths, packs, flag).
 ## Conventions
 
 - Python, asyncio, SPADE behaviours. Format with **black**; keep imports grouped std/3rd/local.
+- Read incoming messages with `pygomas.protocol.parse_body` (invalid → logged, ignored) and
+  check the sender with `sent_by` (troops: `self.from_manager(msg)`). Requests that expect an
+  answer use their own `thread` and a timeout (`REPLY_TIMEOUT`), never `LONG_RECEIVE_WAIT`.
 - Never hard-code protocol strings: add them to `ontology.py` enums. Use
   `str(Performative.X)` in `set_metadata` (SPADE requires `str`).
 - Logging with **loguru** (`from loguru import logger`), never `print`.
@@ -104,8 +108,8 @@ where teams meet quickly (shots, deaths, packs, flag).
   (ruff's unused-import fix removed it once and broke drawing).
 - `spade.run(..., embedded_xmpp_server=True)` wipes loguru sinks; `cli.set_verbosity` is
   re-applied inside `main()` for that reason.
-- The embedded XMPP server always takes ports 5222/5269; the integration test fails fast if
-  they are busy and uses a random port for the render server.
+- The embedded XMPP server uses 5222/5269 unless `--xmpp-port P` (then P and P+47); the
+  integration test uses free ports for XMPP and the render server.
 - pyjabber 0.5.2 prints `RuntimeError: Event loop is closed` from
   `StreamAlivenessMonitor.__del__` at exit; the integration test ignores exactly that until the
   fix (PyJabber branch `claude/laughing-rubin-4p0ciu`) is released. Then remove the filter.

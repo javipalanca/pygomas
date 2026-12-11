@@ -45,8 +45,9 @@ from .config import (
     MISSING_SHOT_PROBABILITY,
 )
 from .map import TerrainMap
+from .protocol import bare, parse_body, sent_by
 from .ontology import Action, Belief, Performative, Service as ServiceOnto
-from .server import Server, TCP, Msg
+from .server import DEFAULT_HOST as DEFAULT_RENDER_HOST, Msg, Server, TCP
 from .stats import GameStatistic
 
 MILLISECONDS_IN_A_SECOND: int = 1000
@@ -60,6 +61,21 @@ ARG_MATCH_TIME: int = 3
 ARG_MAP_PATH: int = 4
 
 WIDTH: int = 3
+
+DATA_KEYS = (
+    Belief.NAME,
+    Action.X,
+    Action.Y,
+    Action.Z,
+    Action.VEL_X,
+    Action.VEL_Y,
+    Action.VEL_Z,
+    Action.HEAD_X,
+    Action.HEAD_Y,
+    Action.HEAD_Z,
+    Belief.HEALTH,
+    Belief.AMMO,
+)
 
 
 class MicroAgent:
@@ -111,10 +127,12 @@ class Manager(AbstractAgent, Agent):
             service_passwd="secret",
             port=8001,
             stats_file="pygomas_stats.txt",
+            render_host=None,
+            xmpp_port=5222,
     ):
 
         AbstractAgent.__init__(self, name, service_jid=service_jid)
-        Agent.__init__(self, name, passwd)
+        Agent.__init__(self, name, passwd, port=xmpp_port)
 
         self.game_statistic = GameStatistic()
         self.max_total_agents = players
@@ -129,8 +147,15 @@ class Manager(AbstractAgent, Agent):
         self.match_init = 0
         self.domain = name.split("@")[1]
         self.objective_agent = None
-        self.service_agent = ServiceAgent(jid=self.service_jid, password=service_passwd)
-        self.render_server = Server(map_name=self.map_name, port=self.port)
+        self.xmpp_port = xmpp_port
+        self.service_agent = ServiceAgent(
+            jid=self.service_jid, password=service_passwd, port=xmpp_port
+        )
+        self.render_server = Server(
+            map_name=self.map_name,
+            port=self.port,
+            host=DEFAULT_RENDER_HOST if render_host is None else render_host,
+        )
         self.din_objects = dict()
         self._render_ids = itertools.count(2)  # 1 is the flag
         self.map = TerrainMap()
@@ -157,11 +182,27 @@ class Manager(AbstractAgent, Agent):
                 while self.agent.number_of_agents < self.agent.max_total_agents:
                     msg = await self.receive(timeout=LONG_RECEIVE_WAIT)
                     if msg:
-                        content = json.loads(msg.body)
-
-                        name = content[Belief.NAME]
-                        type_ = content[Action.TYPE]
-                        team = content[Belief.TEAM]
+                        content = parse_body(msg, Belief.NAME, Action.TYPE, Belief.TEAM)
+                        if content is None:
+                            continue
+                        name = str(content[Belief.NAME])
+                        try:
+                            type_ = int(content[Action.TYPE])
+                            team = int(content[Belief.TEAM])
+                        except (TypeError, ValueError):
+                            logger.warning("Ignoring INIT with a bad type/team: {}".format(content))
+                            continue
+                        if not sent_by(msg, name):
+                            logger.warning(
+                                "Ignoring INIT of {} sent by {}".format(name, msg.sender)
+                            )
+                            continue
+                        if team not in (TEAM_ALLIED, TEAM_AXIS):
+                            logger.warning("Ignoring INIT of {}: team {}".format(name, team))
+                            continue
+                        if name in self.agent.agents:
+                            logger.warning("Ignoring a repeated INIT of {}".format(name))
+                            continue
 
                         self.agent.agents[name] = MicroAgent()
                         self.agent.agents[name].jid = name
@@ -308,11 +349,18 @@ class Manager(AbstractAgent, Agent):
                     logger.error("TOO MUCH PENDING MSG: {}".format(self.mailbox_size()))
                 try:
                     if msg:
-                        content = json.loads(msg.body)
+                        content = parse_body(msg, *DATA_KEYS)
+                        if content is None:
+                            return
                         id_agent = content[Belief.NAME]
                         if id_agent not in self.agent.agents:
                             # Troops start reporting before their INIT is processed.
                             logger.debug("DATA from unregistered agent {}".format(id_agent))
+                            return
+                        if not sent_by(msg, id_agent):
+                            logger.warning(
+                                "Ignoring DATA of {} sent by {}".format(id_agent, msg.sender)
+                            )
                             return
 
                         self.agent.agents[id_agent].locate.position.x = int(content[Action.X])
@@ -348,11 +396,12 @@ class Manager(AbstractAgent, Agent):
                         )
                         fov_objects = self.agent.look(id_agent)
                         content = {Action.PACKS: packs, Action.FOV: fov_objects}
-                        msg = Message(to=id_agent)
-                        msg.set_metadata(str(Performative.PERFORMATIVE), str(Performative.DATA))
-                        msg.body = json.dumps(content)
+                        # The reply keeps the thread of the request: the troop matches them.
+                        reply = msg.make_reply()
+                        reply.set_metadata(str(Performative.PERFORMATIVE), str(Performative.DATA))
+                        reply.body = json.dumps(content)
 
-                        await self.send(msg)
+                        await self.send(reply)
                         if self.agent.check_game_finished(id_agent):
                             await self.agent.inform_game_finished("ALLIED", self)
                             logger.success(
@@ -373,14 +422,25 @@ class Manager(AbstractAgent, Agent):
             async def run(self):
                 msg = await self.receive(timeout=LONG_RECEIVE_WAIT)
                 if msg:
-                    content = json.loads(msg.body)
+                    content = parse_body(
+                        msg, Belief.NAME, Action.AIM, Action.SHOTS, Action.X, Action.Y, Action.Z
+                    )
+                    if content is None:
+                        return
                     shooter_id = content[Belief.NAME]
-                    aim = int(content[Action.AIM])
                     shots = int(content[Action.SHOTS])
-                    victim_pos = Vector3D(x=content[Action.X], y=content[Action.Y], z=content[Action.Z])
-                    try:
-                        shooter = self.agent.agents[shooter_id]
-                    except KeyError:
+                    victim_pos = Vector3D(
+                        x=float(content[Action.X]),
+                        y=float(content[Action.Y]),
+                        z=float(content[Action.Z]),
+                    )
+                    shooter = self.agent.agents.get(shooter_id)
+                    if shooter is None or shooter.health <= 0:
+                        return
+                    if not sent_by(msg, shooter_id):
+                        logger.warning(
+                            "Ignoring a shot of {} sent by {}".format(shooter_id, msg.sender)
+                        )
                         return
 
                     victim = self.agent.shoot(shooter_id, victim_pos)
@@ -446,7 +506,9 @@ class Manager(AbstractAgent, Agent):
             async def run(self):
                 msg = await self.receive(LONG_RECEIVE_WAIT)
                 if msg:
-                    content = json.loads(msg.body)
+                    content = parse_body(msg, Belief.NAME, Action.ACTION)
+                    if content is None:
+                        return
 
                     id_ = content[Belief.NAME]
                     action = content[Action.ACTION]
@@ -461,14 +523,17 @@ class Manager(AbstractAgent, Agent):
                         return
 
                     if action == Action.CREATE:
-                        type_ = int(content[Action.TYPE])
-                        team = int(content[Belief.TEAM])
+                        try:
+                            type_ = int(content[Action.TYPE])
+                            team = int(content[Belief.TEAM])
+                            x = float(content[Action.X])
+                            y = float(content[Action.Y])
+                            z = float(content[Action.Z])
+                        except (KeyError, TypeError, ValueError):
+                            logger.warning("Ignoring a bad pack: {}".format(content))
+                            return
 
-                        x = float(content[Action.X])
-                        y = float(content[Action.Y])
-                        z = float(content[Action.Z])
-
-                        troop = self.agent.agents.get(str(msg.sender.bare))
+                        troop = self.agent.agents.get(bare(msg.sender))
                         if troop is not None:
                             # A medic or a field op drops a pack: the manager keeps it.
                             self.agent.add_pack(str(id_), type_, troop.team, x, y, z)
@@ -679,11 +744,10 @@ class Manager(AbstractAgent, Agent):
 
                 # Tell the pack, if it is an agent (the flag), and the troop (in the reply)
                 if content:
-                    content = json.dumps(content)
                     if din_object.expires_at is None:
                         msg = Message(to=owner)
                         msg.set_metadata(str(Performative.PERFORMATIVE), str(Belief.PACK_TAKEN))
-                        msg.body = content
+                        msg.body = json.dumps(content)
                         await behaviour.send(msg)
                     packs.append(content)
         return packs
@@ -974,6 +1038,7 @@ class Manager(AbstractAgent, Agent):
             x=self.map.get_target_x(),
             z=self.map.get_target_z(),
             team=TEAM_NONE,
+            port=self.xmpp_port,
         )
         await self.objective_agent.start()
 

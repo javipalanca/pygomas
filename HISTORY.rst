@@ -7,6 +7,12 @@ History
 
 Breaking changes:
 
+* The render server only accepts renders from the same computer by default; use
+  ``pygomas manager --render-host 0.0.0.0`` to accept them from other machines.
+* Troops only accept ``SHOOT``, ``DATA``, ``INIT``, ``OBJECTIVE`` and end-of-game messages
+  from the manager, and the manager only accepts the ``DATA``, ``INIT`` and shots of a troop
+  from that troop: an agent can no longer hurt others or speak for them.
+
 * Upgraded to SPADE 4.3 (slixmpp instead of aioxmpp) and spade-bdi 0.4.
 * Requires Python 3.11 to 3.14.
 * Uses ``pygame-ce`` instead of ``pygame`` (drop-in replacement, still ``import pygame``).
@@ -33,12 +39,32 @@ New:
 * Idle troops no longer use CPU while they wait (spade-bdi 0.4), and they don't publish
   their reasoning as events unless they are created with ``trace=True``.
 * ``BDITroop.perceive(name, values)`` sets a perception with several values.
+* ``pygomas manager --xmpp-port`` / ``pygomas run --xmpp-port`` (or ``"xmpp_port"`` in the
+  game file): XMPP server on another port, also the embedded one (several games on one
+  computer).
+* ``pygomas run`` reports a missing ASL file or the errors of an ASL program (file and line)
+  before connecting, and an unreachable XMPP server with one line instead of a traceback.
 * Medic and ammo packs are no longer XMPP agents: the troop sends one message and the manager
   keeps the pack (it expires after 25 s, as before). No login per pack, much less load on the
   XMPP server. ``BDITroop.drop_pack()`` does it; ``.cure``/``.reload`` are unchanged. Every
   pack has its own id in the renders (two packs could share one and one was not drawn).
 
 Fixes:
+
+* A troop whose first ``DATA`` arrived before its ``INIT`` was processed waited for the answer
+  for the rest of the game (it never reported its position again). ``DATA`` is sent again
+  after 1 s without an answer, and late answers are dropped.
+* Two service requests at once (``.get_medics`` and ``.get_backups``...) could take each
+  other's answer and leave one waiting forever. Each request has its own thread and a 10 s
+  timeout.
+* Malformed messages (not JSON, missing keys, unknown teams) are logged and ignored by the
+  manager, the troops and the service agent.
+* The render server no longer reads a message of any size (up to 4 GiB) announced by a
+  client, closes connections that send garbage, and drops frames for a render that cannot
+  keep up instead of buffering them without limit.
+* A repeated ``INIT`` no longer counts as another player.
+* ``Vector3D.__len__`` returned a float (``len(v)`` and ``if v:`` raised ``TypeError``); the
+  length is ``abs(v)``.
 
 * ``pygomas manager`` and ``pygomas run`` no longer exit right after starting the agents.
 * Renders and dumps now receive ``QUIT`` when the game finishes, and the render server is

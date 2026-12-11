@@ -461,6 +461,16 @@ Where:
 
     * ``<n_agents>`` is the number of agents playing in the match.
 
+    Other useful options:
+
+    * ``--render-host <address>``: where renders can connect. By default only renders on the
+      same computer (``127.0.0.1``); use ``--render-host 0.0.0.0`` to watch the match from other
+      computers (e.g. the Unity render).
+    * ``--xmpp-port <port>``: port of the XMPP server (5222 by default). With
+      ``--embedded-xmpp-server`` it moves the embedded server too, so several matches can run on
+      one computer. Give the same ``--xmpp-port`` (or ``"xmpp_port"`` in the JSON file) to
+      ``pygomas run``.
+
 2. Run the **troop agents**. This is performed by running:
 
 ::
@@ -470,6 +480,9 @@ Where:
 Where:
 
 * ``<myagents.json>`` is the name of the JSON file containing the description of the playing (troop) agents. Remember that the files that include the ASL code for the agents are specified inside the JSON file (or, otherwise, they are assumed to be, by default, ``bdisoldier.asl``, ``bdimedic.asl``, and ``bdifieldop.asl``).
+
+The ASL programs are checked before any troop connects: a missing file or a syntax error stops
+``pygomas run`` with the file and the line of each problem.
 
 3. Run the **render engine**. As explained above, there are three alternative render engines you can use to view the match:
 

@@ -52,7 +52,7 @@ def agl_parse(data):
     separator = nagents * 15
     agent_data = agl[:separator]
     din_data = agl[separator:]
-    for i in range(nagents):
+    for _ in range(nagents):
         agents[agent_data[0]] = {
             "type": agent_data[1],
             "team": agent_data[2],
@@ -70,7 +70,7 @@ def agl_parse(data):
 
     ndin = int(din_data[0])
     din_data = din_data[1:]
-    for din in range(ndin):
+    for _ in range(ndin):
         dins[din_data[0]] = {
             "type": din_data[1],
             "posx": din_data[2].strip("(,)"),
@@ -264,7 +264,6 @@ def draw2():
     for i in list(dins.items()):
         items_json[i[0]] = i[1]
 
-    json_data = {"agents": agents_json, "items": items_json}
 
 
 def loadMap(map_name):

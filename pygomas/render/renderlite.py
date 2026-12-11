@@ -523,7 +523,6 @@ class Render(object):
             self.screen.blit(text, (1, 1))
 
     def pygame_draw_walls(self):
-        color_wall = (100, 100, 100)
         for y in range(0, len(list(self.graph.items()))):
             for x in range(0, 32):
                 try:
@@ -555,22 +554,8 @@ class Render(object):
             else:
                 draw = True
             if draw:
-                color = (255, 0, 0)
                 xpos = int(self.allied_base[0]) * self.tile_size + self.xdesp
                 ypos = int(self.allied_base[1]) * self.tile_size + self.ydesp
-                xwidth = (
-                        int(self.allied_base[2]) * self.tile_size
-                        - xpos
-                        + self.tile_size
-                        + self.xdesp
-                )
-                ywidth = (
-                        int(self.allied_base[3]) * self.tile_size
-                        - ypos
-                        + self.tile_size
-                        + self.ydesp
-                )
-
                 self.screen.blit(self.allied_base_sprite, (xpos, ypos))
         if self.axis_base is not None:
             if len(self.axis_base) == 5:
@@ -578,29 +563,11 @@ class Render(object):
             else:
                 draw = True
             if draw:
-                color = (0, 0, 255)
                 xpos = int(self.axis_base[0]) * self.tile_size + self.xdesp
                 ypos = int(self.axis_base[1]) * self.tile_size + self.ydesp
-                xwidth = (
-                        int(self.axis_base[2]) * self.tile_size
-                        - xpos
-                        + self.tile_size
-                        + self.xdesp
-                )
-                ywidth = (
-                        int(self.axis_base[3]) * self.tile_size
-                        - ypos
-                        + self.tile_size
-                        + self.ydesp
-                )
-
                 self.screen.blit(self.axis_base_sprite, (xpos, ypos))
 
     def pygame_draw_background(self):
-        color_background = (189, 236, 182)  # (245, 245, 220)
-        # pygame.draw.rect(
-        #    self.screen, color_background, (0, 0, self.map_width, self.map_height)
-        # )
         self.screen.blit(self.terrain_sprite, (0, 0))
 
     def textdraw(self, stdscr):

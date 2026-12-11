@@ -8,28 +8,35 @@ from spade.template import Template
 from pygomas.agents.agent import LONG_RECEIVE_WAIT
 from pygomas.config import TEAM_NONE, TEAM_ALLIED, TEAM_AXIS
 from pygomas.ontology import Performative, Service, Belief
+from pygomas.protocol import bare, parse_body
+
+TEAMS = (TEAM_AXIS, TEAM_ALLIED, TEAM_NONE)
 
 
 class ServiceAgent(Agent):
-    def __init__(self, jid="cservice@localhost", password="secret"):
+    def __init__(self, jid="cservice@localhost", password="secret", port=5222):
         self.services = {}
-        super().__init__(jid=jid, password=password)
+        super().__init__(jid=jid, password=password, port=port)
 
     def register_service(self, service_descriptor, jid):
-        name = service_descriptor[Belief.NAME]
+        name = str(service_descriptor[Belief.NAME])
         team = service_descriptor[Belief.TEAM]
+        if team not in TEAMS:
+            logger.warning("Ignoring service {} of {} for team {}".format(name, jid, team))
+            return
 
         if name not in self.services.keys():
             self.services[name] = {TEAM_AXIS: [], TEAM_ALLIED: [], TEAM_NONE: []}
 
-        self.services[name][team].append(jid)
+        if jid not in self.services[name][team]:
+            self.services[name][team].append(jid)
         logger.info("Service {} of team {} registered for {}".format(name, team, jid))
 
     def deregister_service(self, service_descriptor, jid):
         name = service_descriptor[Belief.NAME]
         team = service_descriptor[Belief.TEAM]
 
-        if name in self.services.keys() and jid in self.services[name][team]:
+        if name in self.services.keys() and jid in self.services[name].get(team, ()):
             self.services[name][team].remove(jid)
         logger.info("Service {} of team {} deregistered for {}".format(name, team, jid))
 
@@ -50,7 +57,7 @@ class ServiceAgent(Agent):
         name = service_descriptor[Belief.NAME]
         team = service_descriptor[Belief.TEAM]
 
-        if name in self.services.keys():
+        if name in self.services.keys() and team in self.services[name]:
             logger.debug("I got service")
             request = self.services[name][team][:]
             if questioner in request:
@@ -85,7 +92,9 @@ class RegisterServiceBehaviour(CyclicBehaviour):
             logger.info(
                 "Register Service {} for {}.".format(msg.body, msg.sender.bare)
             )
-            self.agent.register_service(json.loads(msg.body), str(msg.sender.bare))
+            descriptor = parse_body(msg, Belief.NAME, Belief.TEAM)
+            if descriptor is not None:
+                self.agent.register_service(descriptor, bare(msg.sender))
 
 
 class DeregisterServiceBehaviour(CyclicBehaviour):
@@ -95,14 +104,16 @@ class DeregisterServiceBehaviour(CyclicBehaviour):
             logger.info(
                 "Deregister Service {} for {}.".format(msg.body, msg.sender.bare)
             )
-            self.agent.deregister_service(json.loads(msg.body), str(msg.sender.bare))
+            descriptor = parse_body(msg, Belief.NAME, Belief.TEAM)
+            if descriptor is not None:
+                self.agent.deregister_service(descriptor, bare(msg.sender))
 
 
 class DeregisterAgentBehaviour(CyclicBehaviour):
     async def run(self):
         msg = await self.receive(timeout=LONG_RECEIVE_WAIT)
         if msg:
-            self.agent.deregister_agent(str(msg.sender.bare))
+            self.agent.deregister_agent(bare(msg.sender))
             logger.info("Agent {} deregistered".format(msg.sender.bare))
 
 
@@ -111,8 +122,10 @@ class GetServiceBehaviour(CyclicBehaviour):
         msg = await self.receive(timeout=LONG_RECEIVE_WAIT)
         if msg:
             logger.info("Requesting service {}".format(msg.body))
-            body = json.loads(msg.body)
-            names = self.agent.get_service(body, str(msg.sender).split("/")[0])
+            body = parse_body(msg, Belief.NAME, Belief.TEAM)
+            if body is None:
+                return
+            names = self.agent.get_service(body, bare(msg.sender))
             reply = msg.make_reply()
             reply.body = json.dumps(names)
             if body[Belief.NAME] == Service.AMMO:

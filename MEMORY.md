@@ -5,9 +5,9 @@ replace stale entries instead of appending history (that belongs in `HISTORY.rst
 
 ## Current state (2026-12-11)
 - `develop` = 0.6.0 (unreleased, not on PyPI): SPADE 4.3 + spade_bdi 0.4, Python 3.11–3.14.
-- Improvement plan in `docs/improvement_plan.md`: Phase 1 done; D1 = (b), D2 = fix pyjabber +
+- Improvement plan in `docs/improvement_plan.md`: Phases 1–2 done; D1 = (b), D2 = fix pyjabber +
   temporary test filter, D3 = packs inside the manager (approved).
-- Tests: 58 unit (3.11–3.14) + 1 integration game (packs included), all green.
+- Tests: 79 unit (3.11–3.14) + 1 integration game (packs, free XMPP ports), all green.
 
 ## Verified facts (don't re-investigate)
 - XMPP server domain must equal JID domain (`spade run --host localhost`); otherwise
@@ -24,15 +24,16 @@ replace stale entries instead of appending history (that belongs in `HISTORY.rst
   `claude/laughing-rubin-4p0ciu` (timer is a `call_later` handle); filtered in the
   integration test until released. SPADE 4.3 requires `pyjabber>=0.5`: no pinning back.
 
+- Ctrl+C: `pygomas manager`/`run` stop in <1 s, exit 0, no traceback (checked by hand). Test it
+  with SIGINT restored: background jobs of a non-interactive shell ignore SIGINT.
+- `DATA`: one request in flight per troop (thread `<local>#dataN`), resent after 1 s.
+
 ## Known issues / tech debt
-- Request/reply not correlated (DATA, service lookups) → Phase 2.
-- Render server listens on all interfaces, no max message size → Phase 2.
-- No `--xmpp-port`; ruff `F841` ignored; `Vector3D.__len__` returns float.
+- No automated test for Ctrl+C or for the barrier.
 
 - Medic/ammo packs live in the manager (D3 done); `packs/medicpack.py`/`ammopack.py` are
   legacy agents nobody uses (kept for old imports; the manager still accepts them).
 
 ## Next steps
 1. Release pyjabber with the fix, require it, drop the integration-test filter.
-2. Phases 2–5 of `docs/improvement_plan.md` (Phase 2: request/reply correlation, render
-   server hardening, message validation).
+2. Phase 3 (speed): benchmark harness, field of view in the manager.

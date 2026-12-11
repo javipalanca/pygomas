@@ -30,9 +30,10 @@ class Pack(AbstractAgent, Agent):
         return "P(" + str(PACK_NAME[self.type]) + "," + str(self.position) + ")"
 
     def __init__(
-        self, name, passwd="secret", manager_jid="cmanager@localhost", x=0, z=0, team=0
+        self, name, passwd="secret", manager_jid="cmanager@localhost", x=0, z=0, team=0,
+        port=5222,
     ):
-        Agent.__init__(self, name, passwd)
+        Agent.__init__(self, name, passwd, port=port)
         AbstractAgent.__init__(self, name, team)
 
         self.type = PACK_NONE

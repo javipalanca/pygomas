@@ -74,11 +74,18 @@ def without_pyjabber_exit_noise(text):
     return _PYJABBER_EXIT_NOISE.sub("", text)
 
 
+def free_xmpp_port():
+    """A free client port whose server-to-server port (+47) is free too."""
+    for _ in range(50):
+        port = free_port()
+        if port + 47 < 65536 and not port_in_use(port + 47):
+            return port
+    pytest.fail("no free ports for the XMPP server")
+
+
 def test_full_game(tmp_path):
-    busy = [p for p in (5222, 5269) if port_in_use(p)]
-    if busy:
-        pytest.fail(f"XMPP ports {busy} are in use (another XMPP server running?)")
     render_port = str(free_port())
+    xmpp_port = str(free_xmpp_port())  # does not clash with a local XMPP server
 
     team = [
         {"rank": "BDISoldier", "name": "soldier", "password": "secret", "amount": 2},
@@ -103,16 +110,19 @@ def test_full_game(tmp_path):
     manager = pygomas(
         "manager", "--embedded-xmpp-server", "-np", "8", "-m", "map_arena",
         "-t", str(MATCH_TIME), "--port", render_port, "--stats-file", "stats/game.txt", "-v",
+        "--xmpp-port", xmpp_port,
         cwd=tmp_path, log=logs["manager"],
     )  # fmt: skip
     try:
-        wait_for_port(5222)
+        wait_for_port(int(xmpp_port))
         wait_for_port(int(render_port))
         replay = str(tmp_path / "game.replay")
         dump = pygomas("dump", "--port", render_port, "--log", replay, cwd=tmp_path, log=logs["dump"])
         # pygame render, drawing for real (headless SDL)
         render = pygomas("render", "--port", render_port, cwd=tmp_path, log=logs["render"])
-        run = pygomas("run", "-g", "game.json", "-v", cwd=tmp_path, log=logs["run"])
+        run = pygomas(
+            "run", "-g", "game.json", "-v", "--xmpp-port", xmpp_port, cwd=tmp_path, log=logs["run"]
+        )
 
         assert run.wait(timeout=MATCH_TIME + 90) == 0
         assert manager.wait(timeout=30) == 0

@@ -142,7 +142,7 @@ async def test_every_object_in_view_is_a_belief(watcher):
 async def test_objects_are_perceived_again_on_every_tick(watcher):
     for tick in range(1, 4):  # same enemies, unchanged: the plans run on every perception
         watcher.perceive("enemies_in_fov", [enemy(0), enemy(1)])
-        await reason_until(watcher, lambda: len(watcher.seen) == 2 * tick)
+        await reason_until(watcher, lambda expected=2 * tick: len(watcher.seen) == expected)
     assert sorted(watcher.seen) == [0, 0, 0, 1, 1, 1]
     assert fov_beliefs(watcher) == {0, 1}
 

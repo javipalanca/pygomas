@@ -1,5 +1,6 @@
 import json
 import random
+import time
 from collections import deque
 
 import agentspeak as asp
@@ -31,6 +32,7 @@ from pygomas.config import (
 )
 from pygomas.map import TerrainMap
 from pygomas.ontology import Action, Belief, Performative, Service
+from pygomas.protocol import REPLY_TIMEOUT, parse_body, sent_by
 from pygomas.packs.pack import PACK_MEDICPACK, PACK_AMMOPACK, PACK_OBJPACK, PACK_NONE
 from pygomas.utils.mobile import Mobile
 from pygomas.utils.sight import Sight
@@ -42,6 +44,8 @@ DEFAULT_RADIUS = 20
 ESCAPE_RADIUS = 50
 
 INTERVAL_TO_MOVE = 0.05
+# Seconds without an answer to DATA before sending it again
+DATA_REPLY_TIMEOUT = 1.0
 
 ARG_TEAM = 0
 
@@ -124,6 +128,14 @@ class BDITroop(AbstractAgent, BDIAgent):
 
         # Destination Queue
         self.destinations = deque()
+
+        # Requests to the service agent made so far (each one has its own thread)
+        self.service_requests = 0
+
+        # DATA request in flight (its thread) and when it was sent
+        self.data_seq = 0
+        self.data_pending = None
+        self.data_sent_at = 0.0
 
     def add_custom_actions(self, actions):
         @actions.add_function(".create_control_points", (tuple, float, int))
@@ -296,33 +308,7 @@ class BDITroop(AbstractAgent, BDIAgent):
             """
             args = asp.grounded(term.args, intention.scope)
             service = str(args[0])
-
-            class GetServiceBehaviour(OneShotBehaviour):
-                async def run(self):
-                    msg = Message()
-                    msg.set_metadata(str(Performative.PERFORMATIVE), str(Performative.GET))
-                    msg.to = self.agent.service_jid
-                    msg.body = json.dumps(
-                        {Belief.NAME: service, Belief.TEAM: self.agent.team}
-                    )
-                    if self.agent.is_alive():
-                        await self.send(msg)
-                    result = await self.receive(timeout=LONG_RECEIVE_WAIT)
-                    if result:
-                        result = json.loads(result.body)
-                        logger.info(
-                            "{} got {} troops that offer {} service: {}".format(
-                                self.agent.name, len(result), service, result
-                            )
-                        )
-                        self.agent.bdi.set_belief(service, tuple(result))
-                    else:
-                        self.agent.bdi.set_belief(service, tuple())
-
-            t = Template()
-            t.set_metadata(str(Performative.PERFORMATIVE), str(service))
-            b = GetServiceBehaviour()
-            self.add_behaviour(b, t)
+            self.request_service(service, belief=service)
             yield
 
         @actions.add(".get_medics", 0)
@@ -331,35 +317,7 @@ class BDITroop(AbstractAgent, BDIAgent):
             message to the service agent asking for those who offer the
             Medic service.
             """
-
-            class GetMedicBehaviour(OneShotBehaviour):
-                async def run(self):
-                    msg = Message()
-                    msg.set_metadata(str(Performative.PERFORMATIVE), str(Performative.GET))
-                    msg.to = self.agent.service_jid
-                    msg.body = json.dumps(
-                        {Belief.NAME: Service.MEDIC, Belief.TEAM: self.agent.team}
-                    )
-                    if self.agent.is_alive():
-                        await self.send(msg)
-                    result = await self.receive(timeout=LONG_RECEIVE_WAIT)
-                    if result:
-                        result = json.loads(result.body)
-                        self.agent.medics_count = len(result)
-                        logger.info(
-                            "{} got {} medics: {}".format(
-                                self.agent.name, self.agent.medics_count, result
-                            )
-                        )
-                        self.agent.bdi.set_belief(Belief.MY_MEDICS, tuple(result))
-                    else:
-                        self.agent.bdi.set_belief(Belief.MY_MEDICS, tuple())
-                        self.agent.medics_count = 0
-
-            t = Template()
-            t.set_metadata(str(Performative.PERFORMATIVE), str(Performative.CFM))
-            b = GetMedicBehaviour()
-            self.add_behaviour(b, t)
+            self.request_service(Service.MEDIC, Belief.MY_MEDICS, count_attr="medics_count")
             yield
 
         @actions.add(".get_fieldops", 0)
@@ -368,35 +326,7 @@ class BDITroop(AbstractAgent, BDIAgent):
             message to the service agent asking for those who offer the
             Ammo service.
             """
-
-            class GetFieldopsBehaviour(OneShotBehaviour):
-                async def run(self):
-                    msg = Message()
-                    msg.set_metadata(str(Performative.PERFORMATIVE), str(Performative.GET))
-                    msg.to = self.agent.service_jid
-                    msg.body = json.dumps(
-                        {Belief.NAME: Service.AMMO, Belief.TEAM: self.agent.team}
-                    )
-                    if self.agent.is_alive():
-                        await self.send(msg)
-                    result = await self.receive(timeout=LONG_RECEIVE_WAIT)
-                    if result:
-                        result = json.loads(result.body)
-                        self.agent.fieldops_count = len(result)
-                        logger.info(
-                            "{} got {} fieldops: {}".format(
-                                self.agent.name, self.agent.fieldops_count, result
-                            )
-                        )
-                        self.agent.bdi.set_belief(Belief.MY_FIELDOPS, tuple(result))
-                    else:
-                        self.agent.bdi.set_belief(Belief.MY_FIELDOPS, tuple())
-                        self.agent.fieldops_count = 0
-
-            t = Template()
-            t.set_metadata(str(Performative.PERFORMATIVE), str(Performative.CFA))
-            b = GetFieldopsBehaviour()
-            self.add_behaviour(b, t)
+            self.request_service(Service.AMMO, Belief.MY_FIELDOPS, count_attr="fieldops_count")
             yield
 
         @actions.add(".get_backups", 0)
@@ -405,35 +335,7 @@ class BDITroop(AbstractAgent, BDIAgent):
             message to the service agent asking for those who offer the
             Backup service.
             """
-
-            class GetBackupBehaviour(OneShotBehaviour):
-                async def run(self):
-                    msg = Message()
-                    msg.set_metadata(str(Performative.PERFORMATIVE), str(Performative.GET))
-                    msg.to = self.agent.service_jid
-                    msg.body = json.dumps(
-                        {Belief.NAME: Service.BACKUP, Belief.TEAM: self.agent.team}
-                    )
-                    if self.agent.is_alive():
-                        await self.send(msg)
-                    result = await self.receive(timeout=LONG_RECEIVE_WAIT)
-                    if result:
-                        result = json.loads(result.body)
-                        self.agent.soldiers_count = len(result)
-                        logger.info(
-                            "{} got {} soldiers: {}".format(
-                                self.agent.name, self.agent.soldiers_count, result
-                            )
-                        )
-                        self.agent.bdi.set_belief(Belief.MY_BACKUPS, tuple(result))
-                    else:
-                        self.agent.bdi.set_belief(Belief.MY_BACKUPS, tuple())
-                        self.agent.soldiers_count = 0
-
-            t = Template()
-            t.set_metadata(str(Performative.PERFORMATIVE), str(Performative.CFB))
-            b = GetBackupBehaviour()
-            self.add_behaviour(b, t)
+            self.request_service(Service.BACKUP, Belief.MY_BACKUPS, count_attr="soldiers_count")
             yield
 
         @actions.add(".look_at", 1)
@@ -560,10 +462,11 @@ class BDITroop(AbstractAgent, BDIAgent):
         t.set_metadata(str(Performative.PERFORMATIVE), str(Performative.SHOOT))
         self.add_behaviour(self.ShootResponderBehaviour(period=0), t)
 
-        # Behaviour to inform manager our position, status, and so on
+        # Behaviours to inform manager our position, status, and so on, and get its answers
+        self.add_behaviour(self.DataFromTroopBehaviour(period=INTERVAL_TO_MOVE))
         t = Template()
         t.set_metadata(str(Performative.PERFORMATIVE), str(Performative.DATA))
-        self.add_behaviour(self.DataFromTroopBehaviour(period=INTERVAL_TO_MOVE), t)
+        self.add_behaviour(self.DataReplyBehaviour(), t)
 
         # Behaviour to increment inner variables (Power, Stamina and Health Bars)
         # self.agent.Launch_BarsAddOn_InnerBehaviour()
@@ -638,8 +541,11 @@ class BDITroop(AbstractAgent, BDIAgent):
     class InitResponderBehaviour(CyclicBehaviour):
         async def run(self):
             msg = await self.receive(timeout=LONG_RECEIVE_WAIT)
-            if msg:
-                map_name = json.loads(msg.body)[Action.MAP]
+            if not self.agent.from_manager(msg):
+                return
+            content = parse_body(msg, Action.MAP)
+            if content:
+                map_name = content[Action.MAP]
                 logger.info("[" + self.agent.name + "]: Beginning to fight")
                 self.agent.map = TerrainMap()
                 config = Config(self.agent.map_path)
@@ -669,8 +575,10 @@ class BDITroop(AbstractAgent, BDIAgent):
         async def run(self):
             logger.info("{} waiting for objective.".format(self.agent.name))
             msg = await self.receive(timeout=LONG_RECEIVE_WAIT)
-            if msg:
-                content = json.loads(msg.body)
+            if not self.agent.from_manager(msg):
+                return
+            content = parse_body(msg, Action.X, Action.Y, Action.Z)
+            if content:
                 if self.agent.bdi_enabled:
                     if self.agent.team == TEAM_ALLIED:
                         x = (
@@ -754,7 +662,7 @@ class BDITroop(AbstractAgent, BDIAgent):
     class GameFinishedBehaviour(CyclicBehaviour):
         async def run(self):
             msg = await self.receive(timeout=LONG_RECEIVE_WAIT)
-            if msg:
+            if self.agent.from_manager(msg):
                 logger.info("[" + self.agent.name + "]: Bye!")
                 await self.agent.die()
                 self.kill()
@@ -763,8 +671,10 @@ class BDITroop(AbstractAgent, BDIAgent):
     class ShootResponderBehaviour(PeriodicBehaviour):
         async def run(self):
             msg = await self.receive(timeout=LONG_RECEIVE_WAIT)
-            if msg:
-                content = json.loads(msg.body)
+            if not self.agent.from_manager(msg):
+                return
+            content = parse_body(msg, Action.DEC_HEALTH)
+            if content:
                 decrease_health = int(content[Action.DEC_HEALTH])
                 self.agent.decrease_health(decrease_health)
                 logger.info(
@@ -785,83 +695,66 @@ class BDITroop(AbstractAgent, BDIAgent):
 
                 self.agent.perform_injury_action()
 
-    # Behaviour to inform JGomasManager our position, status, and so on
+    # Behaviour to inform the manager of our position, status, and so on
     class DataFromTroopBehaviour(PeriodicBehaviour):
+        """Sends ``DATA`` to the manager every ``INTERVAL_TO_MOVE``.
+
+        Only one request is in flight: a new one is sent when the answer of the previous one
+        arrived (``DataReplyBehaviour``) or after ``DATA_REPLY_TIMEOUT`` without an answer
+        (the manager ignores the ``DATA`` of troops it has not registered yet; before, the
+        troop waited for that answer for the rest of the game).
+        """
+
         async def run(self):
-            try:
-                if not self.agent.movement:
-                    return
-                content = {
-                    Belief.NAME: self.agent.name,
-                    Action.X: self.agent.movement.position.x,
-                    Action.Y: self.agent.movement.position.y,
-                    Action.Z: self.agent.movement.position.z,
-                    Action.VEL_X: self.agent.movement.velocity.x,
-                    Action.VEL_Y: self.agent.movement.velocity.y,
-                    Action.VEL_Z: self.agent.movement.velocity.z,
-                    Action.HEAD_X: self.agent.movement.heading.x,
-                    Action.HEAD_Y: self.agent.movement.heading.y,
-                    Action.HEAD_Z: self.agent.movement.heading.z,
-                    Belief.HEALTH: self.agent.health,
-                    Belief.AMMO: self.agent.ammo,
+            agent = self.agent
+            if not agent.movement or not agent.is_alive():
+                return
+            now = time.monotonic()
+            if (
+                agent.data_pending is not None
+                and now - agent.data_sent_at < DATA_REPLY_TIMEOUT
+            ):
+                return
+            agent.data_seq += 1
+            thread = "{}#data{}".format(agent.jid.local, agent.data_seq)
+            msg = Message(to=agent.manager, thread=thread)
+            msg.set_metadata(str(Performative.PERFORMATIVE), str(Performative.DATA))
+            msg.body = json.dumps(
+                {
+                    Belief.NAME: agent.name,
+                    Action.X: agent.movement.position.x,
+                    Action.Y: agent.movement.position.y,
+                    Action.Z: agent.movement.position.z,
+                    Action.VEL_X: agent.movement.velocity.x,
+                    Action.VEL_Y: agent.movement.velocity.y,
+                    Action.VEL_Z: agent.movement.velocity.z,
+                    Action.HEAD_X: agent.movement.heading.x,
+                    Action.HEAD_Y: agent.movement.heading.y,
+                    Action.HEAD_Z: agent.movement.heading.z,
+                    Belief.HEALTH: agent.health,
+                    Belief.AMMO: agent.ammo,
                 }
-                msg = Message(to=self.agent.manager)
-                msg.set_metadata(str(Performative.PERFORMATIVE), str(Performative.DATA))
-                msg.body = json.dumps(content)
+            )
+            agent.data_pending = thread
+            agent.data_sent_at = now
+            await self.send(msg)
 
-                if self.agent.is_alive():
-                    await self.send(msg)
+    class DataReplyBehaviour(CyclicBehaviour):
+        """Receives the answers to ``DATA``: packs taken and objects in the field of view."""
 
-                info = await self.receive(LONG_RECEIVE_WAIT)
-                if info is None:
-                    return
-                info = json.loads(info.body)
-
-                packs = info[Action.PACKS] if info[Action.PACKS] is not None else []
-                for pack in packs:
-                    pack = json.loads(pack)
-                    quantity = pack[Action.QTY]
-                    type_ = pack[Action.TYPE]
-                    self.agent.pack_taken(pack_type=type_, quantity=quantity)
-
-                self.agent.fov_objects = []
-                fovs = info[Action.FOV] if info[Action.FOV] is not None else []
-                seen = {Belief.PACKS_IN_FOV: [], Belief.FRIENDS_IN_FOV: [], Belief.ENEMIES_IN_FOV: []}
-                for idx, obj in enumerate(fovs):
-                    s = Sight()
-                    s.sight_id = idx
-                    s.team = int(obj[Belief.TEAM])
-                    s.type = int(obj[Action.TYPE])
-                    s.angle = float(obj[Action.ANGLE])
-                    s.distance = float(obj[Action.DISTANCE])
-                    s.health = int(obj[Belief.HEALTH])
-                    s.position.x = float(obj[Action.X])
-                    s.position.y = float(obj[Action.Y])
-                    s.position.z = float(obj[Action.Z])
-                    self.agent.fov_objects.append(s)
-                    if s.team == TEAM_NONE:
-                        belief = Belief.PACKS_IN_FOV
-                    elif s.team == self.agent.team:
-                        belief = Belief.FRIENDS_IN_FOV
-                    else:
-                        belief = Belief.ENEMIES_IN_FOV
-                    seen[belief].append(
-                        (
-                            idx,
-                            s.type,
-                            s.angle,
-                            s.distance,
-                            s.health,
-                            (s.position.x, s.position.y, s.position.z),
-                        )
-                    )
-                if not fovs:
-                    self.agent.aimed_agent = None
-                for belief, values in seen.items():
-                    self.agent.perceive(belief, values)
-
-            except ZeroDivisionError:
-                pass
+        async def run(self):
+            msg = await self.receive(timeout=LONG_RECEIVE_WAIT)
+            if msg is None:
+                return
+            if not sent_by(msg, self.agent.manager):
+                logger.warning("{} ignores DATA from {}".format(self.agent.name, msg.sender))
+                return
+            if msg.thread is None or msg.thread != self.agent.data_pending:
+                return  # the late answer of a request that was already sent again
+            self.agent.data_pending = None
+            info = parse_body(msg, Action.PACKS, Action.FOV)
+            if info is not None:
+                self.agent.process_data_reply(info)
 
     # Behaviour to increment inner variables (Power, Stamina and Health Bars)
     class RestoreBehaviour(PeriodicBehaviour):
@@ -951,6 +844,91 @@ class BDITroop(AbstractAgent, BDIAgent):
                     )
                 ),
             )
+
+    def from_manager(self, msg):
+        """Whether ``msg`` was sent by the manager (other senders are logged and ignored)."""
+        if msg is None:
+            return False
+        if sent_by(msg, self.manager):
+            return True
+        logger.warning(
+            "{} ignores a {} message from {}".format(
+                self.name, msg.get_metadata(str(Performative.PERFORMATIVE)), msg.sender
+            )
+        )
+        return False
+
+    def request_service(self, service, belief, count_attr=None):
+        """Ask the service agent which troops of our team offer ``service``.
+
+        The answer (a list of JIDs) becomes the belief ``belief`` (empty if the service agent
+        does not answer within ``REPLY_TIMEOUT``) and, if given, its length is stored in the
+        attribute ``count_attr``. Each request has its own thread, so two requests running
+        at the same time never take each other's answer.
+        """
+        self.service_requests += 1
+        thread = "{}#svc{}".format(self.jid.local, self.service_requests)
+
+        class ServiceRequestBehaviour(OneShotBehaviour):
+            async def run(self):
+                agent = self.agent
+                if not agent.is_alive():
+                    return
+                msg = Message(to=agent.service_jid, thread=thread)
+                msg.set_metadata(str(Performative.PERFORMATIVE), str(Performative.GET))
+                msg.body = json.dumps({Belief.NAME: service, Belief.TEAM: agent.team})
+                await self.send(msg)
+                names = []
+                reply = await self.receive(timeout=REPLY_TIMEOUT)
+                if reply is None:
+                    logger.warning("{}: no answer for the {} service".format(agent.name, service))
+                elif sent_by(reply, agent.service_jid):
+                    names = [str(name) for name in parse_body(reply, kind=list) or []]
+                logger.info(
+                    "{} got {} troops that offer {} service: {}".format(
+                        agent.name, len(names), service, names
+                    )
+                )
+                if count_attr is not None:
+                    setattr(agent, count_attr, len(names))
+                agent.bdi.set_belief(belief, tuple(names))
+
+        self.add_behaviour(ServiceRequestBehaviour(), Template(thread=thread))
+
+    def process_data_reply(self, info):
+        """Apply the answer of the manager to ``DATA``: packs taken, field of view."""
+        for pack in info[Action.PACKS] or []:
+            if isinstance(pack, str):  # managers before 0.6.0 encoded every pack again
+                pack = json.loads(pack)
+            self.pack_taken(pack_type=pack[Action.TYPE], quantity=pack[Action.QTY])
+
+        self.fov_objects = []
+        fovs = info[Action.FOV] or []
+        seen = {Belief.PACKS_IN_FOV: [], Belief.FRIENDS_IN_FOV: [], Belief.ENEMIES_IN_FOV: []}
+        for idx, obj in enumerate(fovs):
+            s = Sight()
+            s.sight_id = idx
+            s.team = int(obj[Belief.TEAM])
+            s.type = int(obj[Action.TYPE])
+            s.angle = float(obj[Action.ANGLE])
+            s.distance = float(obj[Action.DISTANCE])
+            s.health = int(obj[Belief.HEALTH])
+            s.position.x = float(obj[Action.X])
+            s.position.y = float(obj[Action.Y])
+            s.position.z = float(obj[Action.Z])
+            self.fov_objects.append(s)
+            if s.team == TEAM_NONE:
+                belief = Belief.PACKS_IN_FOV
+            elif s.team == self.team:
+                belief = Belief.FRIENDS_IN_FOV
+            else:
+                belief = Belief.ENEMIES_IN_FOV
+            position = (s.position.x, s.position.y, s.position.z)
+            seen[belief].append((idx, s.type, s.angle, s.distance, s.health, position))
+        if not fovs:
+            self.aimed_agent = None
+        for belief, values in seen.items():
+            self.perceive(belief, values)
 
     async def drop_pack(self, pack_type, name, x, z):
         """Ask the manager to put a medic or ammo pack at (x, z).
