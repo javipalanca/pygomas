@@ -7,8 +7,8 @@ History
 
 Breaking changes:
 
-* Upgraded to SPADE 4.1 (slixmpp instead of aioxmpp) and spade-bdi 0.3.4.
-* Requires Python 3.10 to 3.13 (3.14 is blocked by SPADE 4.1.4's metadata).
+* Upgraded to SPADE 4.3 (slixmpp instead of aioxmpp) and spade-bdi 0.4.
+* Requires Python 3.11 to 3.14.
 * Uses ``pygame-ce`` instead of ``pygame`` (drop-in replacement, still ``import pygame``).
 * Default JID domain is now ``localhost`` (was ``127.0.0.1``) in the CLI and the sample
   game file, to match SPADE's XMPP server (``spade run --host localhost``).
@@ -28,6 +28,11 @@ New:
   action) no longer stops the troop's BDI reasoning for the rest of the game: the failed
   intention is dropped and the agent goes on.
 * ``pygomas manager --stats-file PATH`` chooses where the statistics are written.
+* The troops of ``pygomas run`` start together (SPADE 4.3 barrier): their behaviours and
+  reasoning begin once all of them are connected.
+* Idle troops no longer use CPU while they wait (spade-bdi 0.4), and they don't publish
+  their reasoning as events unless they are created with ``trace=True``.
+* ``BDITroop.perceive(name, values)`` sets a perception with several values.
 
 Fixes:
 
@@ -44,6 +49,10 @@ Fixes:
   finder now goes through the nearest free cell, and troops spawn on free cells.
 * The match time (``-t``) now counts from the moment every player has joined, not from the
   manager start.
+* ``enemies_in_fov``, ``friends_in_fov`` and ``packs_in_fov`` keep one belief per object in
+  the field of view (with spade-bdi 0.4 only the last one was kept), and they are removed
+  when the objects are no longer in view (they used to stay). As before, their ``+`` plans
+  run for every object on every perception.
 * ``Mobile.calculate_new_destination`` clamped to the wrong limits (always the map corner)
   and ``generate_escape_position`` ignored its result and could loop forever.
 

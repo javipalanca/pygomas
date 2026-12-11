@@ -9,10 +9,8 @@ from pygomas.behaviours import OneShotBehaviour, PeriodicBehaviour, CyclicBehavi
 from spade.message import Message
 from spade.template import Template
 from spade_bdi.bdi import BDIAgent
-from spade_bdi.bdi_behaviour import BDIBehaviour
 
 from pygomas.algorithms.jps import JPSAlgorithm
-from pygomas.behaviours import ResilientBDIBehaviour
 from pygomas.config import (
     Config,
     MIN_POWER,
@@ -73,6 +71,9 @@ class BDITroop(AbstractAgent, BDIAgent):
         **kwargs,
     ):
         AbstractAgent.__init__(self, jid, team=team, service_jid=service_jid)
+        # The bdi.* events (BDI inspector of the web interface) cost time in every cycle:
+        # off unless asked for with trace=True.
+        kwargs.setdefault("trace", False)
         BDIAgent.__init__(self, jid=jid, password=passwd, asl=asl, **kwargs)
         self.pause_bdi()
 
@@ -123,13 +124,6 @@ class BDITroop(AbstractAgent, BDIAgent):
 
         # Destination Queue
         self.destinations = deque()
-
-    def add_behaviour(self, behaviour, template=None):
-        # BDIAgent always creates a plain BDIBehaviour, which dies on the first plan failure
-        # (e.g. a test goal with no match in the student's ASL). Use the resilient one.
-        if type(behaviour) is BDIBehaviour:
-            behaviour = ResilientBDIBehaviour()
-        super().add_behaviour(behaviour, template)
 
     def add_custom_actions(self, actions):
         @actions.add_function(".create_control_points", (tuple, float, int))
@@ -537,7 +531,7 @@ class BDITroop(AbstractAgent, BDIAgent):
 
         super().add_custom_actions(actions)
 
-    async def start(self, auto_register=True):
+    async def start(self, auto_register=True, **kwargs):
         self.health = MAX_HEALTH
         self.protection = 25
         self.stamina = MAX_STAMINA
@@ -575,7 +569,7 @@ class BDITroop(AbstractAgent, BDIAgent):
         # self.agent.Launch_BarsAddOn_InnerBehaviour()
         self.add_behaviour(self.RestoreBehaviour(period=1))
 
-        await super().start(auto_register)
+        await super().start(auto_register, **kwargs)
 
     class CreateBasicTroopBehaviour(OneShotBehaviour):
         async def run(self):
@@ -832,51 +826,39 @@ class BDITroop(AbstractAgent, BDIAgent):
 
                 self.agent.fov_objects = []
                 fovs = info[Action.FOV] if info[Action.FOV] is not None else []
-                if len(fovs) <= 0:
+                seen = {Belief.PACKS_IN_FOV: [], Belief.FRIENDS_IN_FOV: [], Belief.ENEMIES_IN_FOV: []}
+                for idx, obj in enumerate(fovs):
+                    s = Sight()
+                    s.sight_id = idx
+                    s.team = int(obj[Belief.TEAM])
+                    s.type = int(obj[Action.TYPE])
+                    s.angle = float(obj[Action.ANGLE])
+                    s.distance = float(obj[Action.DISTANCE])
+                    s.health = int(obj[Belief.HEALTH])
+                    s.position.x = float(obj[Action.X])
+                    s.position.y = float(obj[Action.Y])
+                    s.position.z = float(obj[Action.Z])
+                    self.agent.fov_objects.append(s)
+                    if s.team == TEAM_NONE:
+                        belief = Belief.PACKS_IN_FOV
+                    elif s.team == self.agent.team:
+                        belief = Belief.FRIENDS_IN_FOV
+                    else:
+                        belief = Belief.ENEMIES_IN_FOV
+                    seen[belief].append(
+                        (
+                            idx,
+                            s.type,
+                            s.angle,
+                            s.distance,
+                            s.health,
+                            (s.position.x, s.position.y, s.position.z),
+                        )
+                    )
+                if not fovs:
                     self.agent.aimed_agent = None
-                else:
-                    for idx, obj in enumerate(fovs):
-                        s = Sight()
-                        s.sight_id = idx
-                        s.team = int(obj[Belief.TEAM])
-                        s.type = int(obj[Action.TYPE])
-                        s.angle = float(obj[Action.ANGLE])
-                        s.distance = float(obj[Action.DISTANCE])
-                        s.health = int(obj[Belief.HEALTH])
-                        s.position.x = float(obj[Action.X])
-                        s.position.y = float(obj[Action.Y])
-                        s.position.z = float(obj[Action.Z])
-                        self.agent.fov_objects.append(s)
-                        if s.team == TEAM_NONE:
-                            self.agent.bdi.set_belief(
-                                Belief.PACKS_IN_FOV,
-                                idx,
-                                int(obj[Action.TYPE]),
-                                float(obj[Action.ANGLE]),
-                                float(obj[Action.DISTANCE]),
-                                int(obj[Belief.HEALTH]),
-                                tuple((float(obj[Action.X]), float(obj[Action.Y]), float(obj[Action.Z]))),
-                            )
-                        elif s.team == self.agent.team:
-                            self.agent.bdi.set_belief(
-                                Belief.FRIENDS_IN_FOV,
-                                idx,
-                                int(obj[Action.TYPE]),
-                                float(obj[Action.ANGLE]),
-                                float(obj[Action.DISTANCE]),
-                                int(obj[Belief.HEALTH]),
-                                tuple((float(obj[Action.X]), float(obj[Action.Y]), float(obj[Action.Z]))),
-                            )
-                        else:
-                            self.agent.bdi.set_belief(
-                                Belief.ENEMIES_IN_FOV,
-                                idx,
-                                int(obj[Action.TYPE]),
-                                float(obj[Action.ANGLE]),
-                                float(obj[Action.DISTANCE]),
-                                int(obj[Belief.HEALTH]),
-                                tuple((float(obj[Action.X]), float(obj[Action.Y]), float(obj[Action.Z]))),
-                            )
+                for belief, values in seen.items():
+                    self.agent.perceive(belief, values)
 
             except ZeroDivisionError:
                 pass
@@ -969,6 +951,18 @@ class BDITroop(AbstractAgent, BDIAgent):
                     )
                 ),
             )
+
+    def perceive(self, name, values):
+        """Replace the beliefs ``name`` with one belief per value, perceived again.
+
+        Every value is removed and added again, so the ``+name(...)`` plans run for each
+        visible object on every perception (every ``INTERVAL_TO_MOVE``), even when it did
+        not change; objects no longer visible are removed. ``set_belief`` cannot be used
+        for this: it keeps a single belief per name.
+        """
+        self.bdi.set_beliefs(name, [])
+        if values:
+            self.bdi.set_beliefs(name, values)
 
     def pack_taken(self, pack_type, quantity):
         if pack_type == PACK_MEDICPACK:

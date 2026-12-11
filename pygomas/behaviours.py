@@ -10,7 +10,6 @@ this module instead of ``spade.behaviour``.
 import asyncio
 import functools
 
-import agentspeak as asp
 from loguru import logger
 from spade import behaviour as spade_behaviour
 from spade_bdi.bdi_behaviour import BDIBehaviour
@@ -20,7 +19,6 @@ __all__ = [
     "PeriodicBehaviour",
     "OneShotBehaviour",
     "TimeoutBehaviour",
-    "ResilientBDIBehaviour",
 ]
 
 
@@ -72,33 +70,6 @@ class TimeoutBehaviour(_Resilient, spade_behaviour.TimeoutBehaviour):
     pass
 
 
-class ResilientBDIBehaviour(BDIBehaviour):
-    """BDI reasoning cycle that survives plan failures.
-
-    agentspeak raises from ``step()`` on *any* plan failure: a Python exception in an internal
-    action, an action that fails, a test goal (``?belief``) with no match... spade-bdi lets that
-    exception kill the whole BDI behaviour, so the troop stops reasoning for the rest of the
-    game. Here the failed intention is dropped (as in Jason) and the agent goes on.
-    """
-
-    async def run(self):
-        buffer = self.agent.bdi_intention_buffer
-        head = buffer[0] if buffer else None
-        try:
-            await super().run()
-        except asyncio.CancelledError:
-            raise
-        except (asp.AslError, asp.AggregatedError) as exc:
-            logger.warning("[{}] plan failure, intention dropped: {}", _owner(self), exc)
-            self._drop_failed_event(head)
-        except Exception:
-            logger.exception("[{}] error in the BDI reasoning cycle", _owner(self))
-            self._drop_failed_event(head)
-
-    def _drop_failed_event(self, head):
-        # If the failure happened while delivering a buffered event (it is still at the head of
-        # the buffer), drop it; otherwise it would be retried, and fail, on every cycle.
-        # Events added during this cycle (e.g. beliefs set by actions) are different objects.
-        buffer = self.agent.bdi_intention_buffer
-        if head is not None and buffer and buffer[0] is head:
-            buffer.popleft()
+# Kept for code that imported it: since spade-bdi 0.4 the BDI behaviour itself drops a
+# failed intention and goes on reasoning (it used to die on any plan failure).
+ResilientBDIBehaviour = BDIBehaviour

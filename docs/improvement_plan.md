@@ -1,6 +1,7 @@
 # Improvement plan after 0.6.0: stability and speed
 
-Status: **proposal** (2026-12-11). Scope: make pygomas stable, safe and fast on top of the
+Status: **in progress** (2026-12-11). Phase 1 done; decisions D1 (b), D2 (fix upstream +
+temporary test filter) and D3 (yes) taken. Scope: make pygomas stable, safe and fast on top of the
 releases published this week (SPADE 4.3.0, SPADE-BDI 0.4.0, SPADE-LLM 0.5.0). New game
 features are out of scope for now.
 
@@ -45,7 +46,7 @@ features are out of scope for now.
 Each phase ends with `uv run pytest`, `uv run pytest -m integration` and `ruff` green, and
 is a separate PR against `develop`.
 
-### Phase 1 – Upgrade to SPADE 4.3 / SPADE-BDI 0.4 (stability baseline)
+### Phase 1 – Upgrade to SPADE 4.3 / SPADE-BDI 0.4 (stability baseline) ✅
 1. Dependencies: `spade>=4.3,<5`, `spade_bdi>=0.4`, `requires-python = ">=3.11,<3.15"`;
    drop `strenum` (and the `StrEnum` fallback); classifiers and CI matrix 3.11–3.14.
 2. Shutdown noise from pyjabber 0.5.2: fix upstream (pyjabber/SPADE) and require the fixed
@@ -108,7 +109,7 @@ is a separate PR against `develop`.
   (`trace=True` only then), protected with a token (`SPADE_WEB_TOKEN`), bound to localhost.
   Useful to teach and to debug students' troops; off by default.
 
-### Phase 5 – Release 0.7.0
+### Phase 5 – Release (0.6.0 was never published: these changes go into it)
 - HISTORY (breaking: Python ≥3.11; FOV belief semantics; render server on localhost),
   `usage.rst` (FOV perception, `--web`, barrier), MEMORY/AGENTS.
 - Optional: move docs to MkDocs at spadeagents.eu like SPADE, SPADE-BDI and SPADE-PubSub.

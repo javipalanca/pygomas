@@ -7,6 +7,7 @@ The embedded XMPP server always uses ports 5222 and 5269, so they must be free (
 
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -50,6 +51,26 @@ def free_port():
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         return s.getsockname()[1]
+
+
+# TEMPORARY, until a pyjabber release with the fix of its stream inactivity timer is out
+# (javipalanca/PyJabber, branch claude/laughing-rubin-4p0ciu): at exit, pyjabber 0.5.2
+# cancels the timers of connections still open after the event loop was closed. Only that
+# exact message is ignored; any other traceback still fails the test. Remove this helper
+# and require the fixed pyjabber when it is published.
+_PYJABBER_EXIT_NOISE = re.compile(
+    r"Exception ignored in: <function StreamAlivenessMonitor\.__del__ at 0x[0-9a-f]+>\n"
+    r"Traceback \(most recent call last\):\n"
+    r"(?:  .*\n)*?"
+    r"RuntimeError: Event loop is closed\n"
+    r"|Task was destroyed but it is pending!\n"
+    r"task: <Task (?:cancelling|pending) name='Task-\d+' coro=<StreamAlivenessMonitor\._timeout_task_coro\(\)"
+    r".*\n"
+)
+
+
+def without_pyjabber_exit_noise(text):
+    return _PYJABBER_EXIT_NOISE.sub("", text)
 
 
 def test_full_game(tmp_path):
@@ -100,6 +121,7 @@ def test_full_game(tmp_path):
         log.close()
 
     for name, text in output.items():
+        text = without_pyjabber_exit_noise(text)
         assert "Traceback" not in text, f"{name}:\n{text[-3000:]}"
         assert "No behaviour matched" not in text, name
     assert "Manager (Accepted Agents): 8" in output["manager"]

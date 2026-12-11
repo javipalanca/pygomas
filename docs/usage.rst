@@ -580,6 +580,8 @@ The list of the main available beliefs available for troop agents is:
 * **friends_in_fov(ID, TYPE, ANGLE, DIST, HEALTH, [X,Y,Z])**: This belief tells the agent that a fellow teammate is visible in its view cone. The set of values is equivalent to the previous belief.
 * **packs_in_fov(ID, TYPE, ANGLE, DIST, HEALTH, [X,Y,Z])**: This belief tells the agent that a pack is visible in its view cone. In this case, the TYPE corresponds to 1001 (MEDICPACK), 1002 (AMMOPACK), 1003 (FLAG).
 
+There is one ``enemies_in_fov``, ``friends_in_fov`` or ``packs_in_fov`` belief for each object in the view cone, perceived again every 50 ms: their ``+`` plans run for every visible object on each perception, even if it did not move, and the beliefs of objects that are no longer visible are removed.
+
 
 
 Actions on the Environment

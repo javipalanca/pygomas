@@ -7,7 +7,6 @@ import random
 import string
 
 os.environ["PYGAME_HIDE_SUPPORT_PROMPT"] = "hide"
-import asyncio
 import json
 import sys
 from importlib import import_module
@@ -407,8 +406,10 @@ def help(ctx, subcommand):
 
 
 async def run_agents(troops):
-    coros = [agent.start(auto_register=True) for agent in troops]
-    await asyncio.gather(*coros)
+    # The troops begin together (SPADE 4.3 barrier): their behaviours and BDI reasoning
+    # start once every troop of this process is connected, so none talks to (or is
+    # counted by the manager before) a troop that does not exist yet.
+    await spade.start_agents(troops, barrier=True)
     # spade.run() stops every agent as soon as this coroutine returns.
     await spade.wait_until_finished(troops)
 

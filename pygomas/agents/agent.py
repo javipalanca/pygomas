@@ -19,8 +19,9 @@ class AbstractAgent(object, metaclass=ABCMeta):
         self.service_jid = service_jid
         self.alive = True
 
-    async def start(self, auto_register=True):
-        await Agent.start(self, auto_register=auto_register)
+    async def start(self, auto_register=True, **kwargs):
+        # kwargs: SPADE's start() options (timeout, barrier...), used by spade.start_agents
+        await Agent.start(self, auto_register=auto_register, **kwargs)
         if self.services:
             for service in self.services:
                 logger.info("{} registering service {}".format(self.name, service))

@@ -62,7 +62,7 @@ test-integration: ## play a real game with an embedded XMPP server
 	uv run pytest -m integration
 
 test-all: ## run unit tests on every supported Python version
-	for v in 3.10 3.11 3.12 3.13; do uv run --python $$v pytest || exit 1; done
+	for v in 3.11 3.12 3.13 3.14; do uv run --python $$v pytest || exit 1; done
 
 coverage: ## check code coverage quickly with the default Python
 	uv run coverage run -m pytest

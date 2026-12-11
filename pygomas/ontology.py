@@ -1,7 +1,4 @@
-try:
-    from enum import StrEnum
-except ImportError:  # Python < 3.11
-    from strenum import StrEnum
+from enum import StrEnum
 
 
 class Action(StrEnum):

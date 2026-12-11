@@ -15,24 +15,23 @@ classifiers = [
     "Natural Language :: English",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3 :: Only",
-    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Topic :: Games/Entertainment",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
-requires-python = ">=3.10,<3.14"  # spade 4.1.4 declares <=3.14, which pip reads as 3.14.0 only
+requires-python = ">=3.11,<3.15"
 dependencies = [
-    "spade>=4.1.4,<5",
-    "spade_bdi>=0.3.4",
+    "spade>=4.3.0,<5",
+    "spade_bdi>=0.4.0",
     "agentspeak>=0.2.2",
     "numpy>=1.26",
     "loguru>=0.7",
     "click>=8.1",
     "pygame-ce>=2.5.6",
     "msgpack>=1.0",
-    "strenum>=0.4.15; python_version < '3.11'",
     "windows-curses>=2.3; sys_platform == 'win32'",
 ]
 
@@ -95,7 +94,7 @@ source = ["pygomas"]
 
 [tool.ruff]
 line-length = 100
-target-version = "py310"
+target-version = "py311"
 extend-exclude = ["docs"]
 
 [tool.ruff.lint]
