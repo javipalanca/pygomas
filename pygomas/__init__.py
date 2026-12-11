@@ -4,7 +4,6 @@ import pygomas.config
 import pygomas.map
 import pygomas.agents.agent
 import pygomas.server
-import pygomas.packs.medicpack
 
 from importlib.metadata import PackageNotFoundError, version as _version
 

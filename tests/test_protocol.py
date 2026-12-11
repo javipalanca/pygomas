@@ -3,11 +3,10 @@ import json
 import pytest
 from spade.message import Message
 
-from pygomas.agents import bditroop
 from pygomas.agents.bdisoldier import BDISoldier
 from pygomas.agents.service import ServiceAgent
 from pygomas.config import TEAM_ALLIED, TEAM_AXIS
-from pygomas.ontology import Action, Belief, Performative, Service
+from pygomas.ontology import Belief, Performative, Service
 from pygomas.packs.pack import PACK_MEDICPACK
 from pygomas.protocol import bare, parse_body, sent_by
 
@@ -41,7 +40,7 @@ def test_parse_body():
     assert parse_body(message(["a"]), kind=list) == ["a"]
 
 
-# --- troops: DATA request/answer ---------------------------------------------------------
+# --- troops: commands and perceptions ---------------------------------------------------------
 
 
 @pytest.fixture
@@ -71,77 +70,122 @@ def behaviour_of(agent, behaviour, replies=()):
     return behaviour
 
 
-async def test_one_data_request_in_flight(troop, monkeypatch):
-    clock = [100.0]
-    monkeypatch.setattr(bditroop.time, "monotonic", lambda: clock[0])
-    sender = behaviour_of(troop, troop.DataFromTroopBehaviour(period=1))
-
-    await sender.run()
-    await sender.run()  # no answer yet: nothing new is sent
-    assert len(sender.sent) == 1
-    first = sender.sent[0]
-    assert first.thread == troop.data_pending
-    assert first.get_metadata(str(Performative.PERFORMATIVE)) == str(Performative.DATA)
-
-    clock[0] += bditroop.DATA_REPLY_TIMEOUT  # lost answer: sent again, with a new thread
-    await sender.run()
-    assert len(sender.sent) == 2
-    assert sender.sent[1].thread != first.thread == "troop#data1"
-
-
-async def test_late_and_foreign_answers_are_dropped(troop):
-    troop.data_pending = "troop#data2"
-    answer = {Action.PACKS: [], Action.FOV: [], "x": 1}
-    late = message(answer, thread="troop#data1")
-    foreign = message(answer, sender="intruder@localhost", thread="troop#data2")
-    good = message(answer, thread="troop#data2")
-    processed = []
-    troop.process_data_reply = processed.append
-    receiver = behaviour_of(troop, troop.DataReplyBehaviour(), [late, foreign, good])
+async def test_commands_go_to_the_manager_in_order(troop):
+    troop.goto(10, 0, 20)
+    troop.shoot(3, 5, 0, 5)
+    troop.drop_packs()
+    sender = behaviour_of(troop, troop.CommandSenderBehaviour())
     for _ in range(3):
-        await receiver.run()
-    assert len(processed) == 1
-    assert troop.data_pending is None
+        await sender.run()
+    assert [m.get_metadata(str(Performative.PERFORMATIVE)) for m in sender.sent] == [
+        str(Performative.COMMAND)
+    ] * 3
+    assert all(str(m.to) == MANAGER for m in sender.sent)
+    bodies = [json.loads(m.body) for m in sender.sent]
+    assert bodies[0] == {"cmd": "goto", "x": 10.0, "y": 0.0, "z": 20.0}
+    # the troop's threshold limits its own shots (1 by default); the manager limits them too
+    assert bodies[1] == {"cmd": "shoot", "shots": 1, "x": 5.0, "y": 0.0, "z": 5.0}
+    assert bodies[2] == {"cmd": "drop"}
 
 
-def test_data_answer_gives_packs_and_field_of_view(troop):
-    taken = []
-    troop.pack_taken = lambda pack_type, quantity: taken.append((pack_type, quantity))
-    seen = {}
-    troop.perceive = lambda name, values: seen.__setitem__(name, values)
-    fov = [
-        {
-            Belief.TEAM: TEAM_AXIS,
-            Action.TYPE: 1,
-            Action.ANGLE: 0.1,
-            Action.DISTANCE: 5,
-            Belief.HEALTH: 80,
-            Action.X: 1,
-            Action.Y: 0,
-            Action.Z: 2,
-        }
-    ]
-    pack = {Action.TYPE: PACK_MEDICPACK, Action.QTY: 20}
-    # a pack as a dict, and as a string (managers before 0.6.0)
-    troop.process_data_reply({Action.PACKS: [pack, json.dumps(pack)], Action.FOV: fov})
-    assert taken == [(PACK_MEDICPACK, 20)] * 2
-    assert seen[Belief.ENEMIES_IN_FOV] == [(0, 1, 0.1, 5.0, 80, (1.0, 0.0, 2.0))]
-    assert seen[Belief.FRIENDS_IN_FOV] == seen[Belief.PACKS_IN_FOV] == []
+def test_a_troop_cannot_write_its_body(troop):
+    with pytest.raises(AttributeError):
+        troop.health = 1000
+    with pytest.raises(AttributeError):
+        troop.ammo = 1000
+    assert (troop.health, troop.ammo) == (100, 100)
 
 
-async def test_only_the_manager_can_hurt_a_troop(troop):
-    troop.health = 100
-    troop.perform_injury_action = lambda: None
-    shot = {Action.DEC_HEALTH: 30}
-    responder = behaviour_of(
+def test_no_ammo_no_shot_command(troop):
+    troop._ammo = 0
+    assert troop.shoot(1, 1, 0, 1) is False
+    assert troop._commands.empty()
+
+
+def perception(**overrides):
+    p = {
+        "t": 1.5,
+        "body": {
+            "position": [10.0, 0.0, 20.0],
+            "velocity": [3.0, 0.0, 0.0],
+            "heading": [1.0, 0.0, 0.0],
+            "destination": [40.0, 0.0, 20.0],
+            "path": [[40, 20]],
+            "health": 70,
+            "ammo": 90,
+            "power": 50,
+            "carrying": True,
+        },
+        "fov": [
+            {"team": TEAM_AXIS, "type": 1, "angle": 0.1, "distance": 5.0, "health": 80,
+             "x": 1, "y": 0, "z": 2},
+            # a pack dropped by an enemy is a pack, not an enemy
+            {"team": TEAM_AXIS, "type": PACK_MEDICPACK, "angle": 0.2, "distance": 6.0,
+             "health": -1, "x": 3, "y": 0, "z": 4},
+        ],
+        "events": [
+            {"kind": "hit", "damage": 30},
+            {"kind": "target_reached", "position": [40.0, 0.0, 20.0]},
+            {"kind": "pack_taken", "type": PACK_MEDICPACK, "qty": 20},
+            {"kind": "belief", "name": "flag_taken", "args": []},
+        ],
+    }  # fmt: skip
+    p.update(overrides)
+    return p
+
+
+def spy_beliefs(troop):
+    beliefs, seen = {}, {}
+    troop.bdi.set_belief = lambda name, *args: beliefs.__setitem__(str(name), args)
+    troop.perceive = lambda name, values: seen.__setitem__(str(name), values)
+    return beliefs, seen
+
+
+def test_a_perception_updates_the_body_and_the_beliefs(troop):
+    beliefs, seen = spy_beliefs(troop)
+    hits = []
+    troop.perform_injury_action = lambda: hits.append(1)
+    assert troop.apply_perception(perception()) is False
+    assert (troop.health, troop.ammo, troop.power) == (70, 90, 50)
+    assert troop.is_objective_carried
+    assert (troop.movement.position.x, troop.movement.position.z) == (10.0, 20.0)
+    assert list(troop.destinations) == [(40, 20)]
+    assert beliefs["health"] == (70,) and beliefs["ammo"] == (90,)
+    assert beliefs["position"] == ((10.0, 0.0, 20.0),)
+    assert beliefs["target_reached"] == ((40.0, 0.0, 20.0),)
+    assert beliefs["pack_taken"] == (Service.MEDIC, 20)
+    assert beliefs["flag_taken"] == ()
+    assert hits == [1]
+    assert seen["enemies_in_fov"] == [(0, 1, 0.1, 5.0, 80, (1.0, 0.0, 2.0))]
+    assert seen["packs_in_fov"] == [(1, PACK_MEDICPACK, 0.2, 6.0, -1, (3.0, 0.0, 4.0))]
+    assert seen["friends_in_fov"] == []
+
+    beliefs.clear()
+    troop.apply_perception(perception(events=[]))  # nothing changed: no belief is set again
+    assert beliefs == {}
+
+
+def test_a_perception_tells_the_troop_it_died(troop):
+    spy_beliefs(troop)
+    assert troop.apply_perception(perception(events=[{"kind": "died"}])) is True
+
+
+async def test_only_the_manager_sends_perceptions(troop):
+    applied = []
+
+    async def process(p):
+        applied.append(p)
+
+    troop.process_perception = process
+    receiver = behaviour_of(
         troop,
-        troop.ShootResponderBehaviour(period=0),
-        [message(shot, sender="cheater@localhost"), message(shot)],
+        troop.PerceptionBehaviour(),
+        [message(perception(), sender="cheater@localhost"), message(perception())],
     )
-    await responder.run()
-    assert troop.health == 100
-    await responder.run()
-    assert troop.health == 70
+    await receiver.run()
+    assert applied == []
+    await receiver.run()
+    assert len(applied) == 1
 
 
 # --- troops: requests to the service agent -----------------------------------------------

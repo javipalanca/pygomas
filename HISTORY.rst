@@ -2,6 +2,43 @@
 History
 =======
 
+0.7.0 (unreleased)
+------------------
+
+The manager is now the referee (see ``docs/architecture.md``).
+
+Breaking changes:
+
+* Troops no longer simulate their own body. The manager keeps the state of the game (a
+  ``GameWorld``), moves the troops at a fixed tick, counts health, ammo and power, decides
+  what shots hit and sends each troop its perceptions. A troop's ``health``, ``ammo``,
+  ``movement``, ``destinations`` and ``fov_objects`` are a read-only copy: assigning
+  ``self.health``/``self.ammo`` raises an error. Python actions use ``self.goto()``,
+  ``self.stop_moving()``, ``self.look_at()``, ``self.turn()``, ``self.shoot()`` and
+  ``self.drop_packs()``. ASL actions and beliefs are unchanged.
+* New troop/manager protocol: troops send ``command`` messages and receive ``perception``
+  messages (10 per game second). ``DATA``, ``SHOOT`` and ``PACK`` from troops are gone, and
+  so are the flag agent (``ObjectivePack``) and the old medic/ammo pack agents.
+* The manager enforces the rules: speed, shots per command (5) and per second (10), ammo per
+  shot, power per pack, walkable cells. A troop cannot teleport, heal itself or shoot without
+  ammo anymore.
+* Game time: the match length counts game seconds. If the manager is overloaded the whole game
+  slows down the same for everybody (before, the troops of a loaded process moved slower).
+
+New:
+
+* ``pygomas.game``: ``GameWorld``, ``Rules`` (the numbers of the game as data) and
+  ``GameMode`` with ``CaptureTheFlag``; other game modes only need the mode's hooks.
+* Seeded random numbers in the world (spawns, missed shots, pack positions).
+
+Fixes:
+
+* A pack seen by a troop is a ``packs_in_fov`` belief, whoever dropped it (packs of a team
+  were ``friends_in_fov``/``enemies_in_fov``, and the default soldier shot at enemy packs).
+* An axis troop that touches a dropped flag sends it back to its place, as the manual says
+  (that code could never run).
+* The health of a troop lived in the manager and in the troop, and they could disagree.
+
 0.6.0 (unreleased)
 ------------------
 

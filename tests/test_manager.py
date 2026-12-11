@@ -1,87 +1,31 @@
-import pytest
+"""The manager as an adapter between XMPP messages and the game world."""
 
-from pygomas import manager as manager_module
-from pygomas.agents.bditroop import CLASS_SOLDIER
-from pygomas.config import TEAM_ALLIED, TEAM_AXIS
-from pygomas.manager import Manager, MicroAgent
+import json
+
+import pytest
+from spade.message import Message
+
+from pygomas.config import CLASS_MEDIC, CLASS_SOLDIER, PACK_MEDICPACK, TEAM_ALLIED, TEAM_AXIS
+from pygomas.game import Rules
+from pygomas.manager import Manager, render_message
+from pygomas.ontology import Performative
+from pygomas.server import Msg
 from pygomas.utils.vector import Vector3D
 
 
-def micro(jid, team, x, z, heading=(1, 0, 0)):
-    agent = MicroAgent()
-    agent.jid = jid
-    agent.team = team
-    agent.type = CLASS_SOLDIER
-    agent.health = 100
-    agent.locate.position = Vector3D(x=x, y=0, z=z)
-    agent.locate.heading = Vector3D(x=heading[0], y=heading[1], z=heading[2])
-    return agent
+def message(sender, body, performative=None):
+    msg = Message(to="cmanager@localhost", sender=sender)
+    msg.body = body if isinstance(body, str) else json.dumps(body)
+    if performative:
+        msg.set_metadata(str(Performative.PERFORMATIVE), str(performative))
+    return msg
 
 
-@pytest.fixture
-def game():
-    mgr = Manager(name="cmanager@localhost", map_name="map_arena")
-    mgr.map.load_map("map_arena", mgr.config)
-    # Open area in the middle of map_arena.
-    for agent in (
-        micro("shooter@localhost", TEAM_ALLIED, 128, 128),
-        micro("enemy@localhost", TEAM_AXIS, 140, 128),
-        micro("behind@localhost", TEAM_AXIS, 100, 128),
-    ):
-        mgr.agents[agent.jid] = agent
-    return mgr
+def init(name, type_=CLASS_SOLDIER, team=TEAM_ALLIED, sender=None):
+    return message(sender or name, {"name": name, "type": str(type_), "team": str(team)})
 
 
-def test_open_area_has_no_walls(game):
-    for x in range(100, 141):
-        assert game.map.can_walk(x, 128)
-
-
-def test_shoot_hits_agent_in_line(game, monkeypatch):
-    monkeypatch.setattr(manager_module.random, "random", lambda: 1.0)  # never miss
-    victim = game.shoot("shooter@localhost", Vector3D(x=140, y=0, z=128))
-    assert victim is game.agents["enemy@localhost"]
-
-
-def test_shoot_can_miss(game, monkeypatch):
-    monkeypatch.setattr(manager_module.random, "random", lambda: 0.0)  # always miss
-    assert game.shoot("shooter@localhost", Vector3D(x=140, y=0, z=128)) is None
-
-
-def test_dead_agents_cannot_be_hit(game, monkeypatch):
-    monkeypatch.setattr(manager_module.random, "random", lambda: 1.0)
-    game.agents["enemy@localhost"].health = 0
-    assert game.shoot("shooter@localhost", Vector3D(x=140, y=0, z=128)) is None
-
-
-def test_field_of_view_only_sees_ahead(game):
-    seen = game.look("shooter@localhost")
-    assert len(seen) == 1
-    assert (seen[0]["x"], seen[0]["team"]) == (140, TEAM_AXIS)
-
-
-def test_check_game_finished_needs_flag_in_allied_base(game):
-    shooter = game.agents["shooter@localhost"]
-    assert not game.check_game_finished("shooter@localhost")
-    shooter.is_carrying_objective = True
-    base = game.map.allied_base
-    shooter.locate.position = Vector3D(
-        x=(base.init.x + base.end.x) / 2, y=0, z=(base.init.z + base.end.z) / 2
-    )
-    assert game.check_game_finished("shooter@localhost")
-
-
-# Medic and ammo packs live in the manager (no XMPP agent per pack).
-
-from pygomas.packs.pack import (  # noqa: E402
-    PACK_AMMOPACK,
-    PACK_AUTODESTROY_TIMEOUT,
-    PACK_MEDICPACK,
-    PACK_OBJPACK,
-)
-
-
-class SendSpy:
+class Spy:
     def __init__(self):
         self.sent = []
 
@@ -89,56 +33,110 @@ class SendSpy:
         self.sent.append(msg)
 
 
-def test_a_dropped_pack_is_on_the_map(game):
-    pack = game.add_pack("medicpack_m_1@localhost", PACK_MEDICPACK, TEAM_ALLIED, 10, 0, 20, now=0)
-    assert game.din_objects["medicpack_m_1@localhost"] is pack
-    assert (pack.position.x, pack.position.z) == (10, 20)
-    assert pack.expires_at == PACK_AUTODESTROY_TIMEOUT
-    assert game.game_statistic.team_statistic[TEAM_ALLIED].packs[PACK_MEDICPACK].delivered == 1
+@pytest.fixture
+def mgr():
+    m = Manager(name="cmanager@localhost", map_name="map_arena", players=2,
+                rules=Rules(miss_probability=0), seed=1)  # fmt: skip
+    m.create_world()
+    return m
 
 
-def test_packs_have_different_render_ids(game):
-    ids = {
-        game.add_pack(f"ammopack_f_{i}@localhost", PACK_AMMOPACK, TEAM_AXIS, i, 0, i).render_id
-        for i in range(2000)
-    }
-    assert len(ids) == 2000 and 1 not in ids  # 1 is the flag
+def test_init_checks_the_sender_and_the_team(mgr):
+    assert mgr.handle_init(init("a@localhost", sender="intruder@localhost")) is None
+    assert mgr.handle_init(init("a@localhost", team=999)) is None
+    assert mgr.handle_init(message("a@localhost", "not json")) is None
+    assert mgr.handle_init(init("a@localhost")) is not None
+    assert mgr.handle_init(init("a@localhost")) is None  # repeated
+    assert mgr.number_of_agents == 1
+
+
+async def started(mgr):
+    mgr.handle_init(init("a@localhost"))
+    mgr.handle_init(init("x@localhost", team=TEAM_AXIS))
+    spy = Spy()
+    mgr.add_behaviour = lambda *args, **kwargs: None
+    await mgr.start_match(spy)
+    return spy
+
+
+async def test_the_match_starts_with_the_map_beliefs_and_a_perception(mgr):
+    spy = await started(mgr)
+    kinds = [(str(m.to), m.get_metadata(str(Performative.PERFORMATIVE))) for m in spy.sent]
+    assert ("a@localhost", str(Performative.INIT)) in kinds
+    objective = [m for m in spy.sent if m.get_metadata("performative") == "objective"][0]
+    body = json.loads(objective.body)
+    assert set(body["beliefs"]) == {"flag", "base"}
+    assert body["perception"]["body"]["health"] == 100
+    assert mgr.world.started
+
+
+async def test_commands_come_from_the_troop_itself(mgr):
+    await started(mgr)
+    a = mgr.world.troops["a@localhost"]
+    a.position = Vector3D(x=40, y=0, z=40)
+    assert mgr.handle_command(message("a@localhost", {"cmd": "goto", "x": 40, "z": 60}))
+    assert a.destination.z == 60
+    # nobody can command a troop of the game but the troop itself
+    assert mgr.handle_command(message("intruder@localhost", {"cmd": "stop"})) is None
+    assert a.destination is not None
 
 
 @pytest.mark.parametrize(
-    "name, type_, x",
+    "body",
     [
-        ("flag@localhost", PACK_OBJPACK, 1.0),  # troops cannot drop flags
-        ("weird@localhost", 4242, 1.0),
-        ("nan@localhost", PACK_MEDICPACK, float("nan")),
+        {"cmd": "goto", "x": "nan", "z": 1},
+        {"cmd": "goto", "x": 1},
+        {"cmd": "shoot", "shots": "many", "x": 1, "z": 1},
+        {"cmd": "fly"},
+        {"no": "cmd"},
     ],
 )
-def test_invalid_packs_are_ignored(game, name, type_, x):
-    assert game.add_pack(name, type_, TEAM_ALLIED, x, 0, 1) is None
-    assert name not in game.din_objects
+async def test_bad_commands_are_ignored(mgr, body):
+    await started(mgr)
+    assert not mgr.handle_command(message("a@localhost", body))
 
 
-def test_a_pack_name_cannot_be_reused(game):
-    first = game.add_pack("p@localhost", PACK_MEDICPACK, TEAM_ALLIED, 1, 0, 1)
-    assert game.add_pack("p@localhost", PACK_AMMOPACK, TEAM_AXIS, 5, 0, 5) is None
-    assert game.din_objects["p@localhost"] is first
+async def test_a_troop_cannot_shoot_more_than_the_rules_allow(mgr):
+    await started(mgr)
+    a = mgr.world.troops["a@localhost"]
+    x = mgr.world.troops["x@localhost"]
+    a.position, x.position = Vector3D(x=40, y=0, z=40), Vector3D(x=60, y=0, z=40)
+    mgr.handle_command(message("a@localhost", {"cmd": "shoot", "shots": 1000, "x": 60, "z": 40}))
+    rules = mgr.world.rules
+    assert a.ammo == rules.max_ammo - rules.max_shots_per_command
+    assert x.health == rules.max_health - rules.max_shots_per_command * rules.damage_of(CLASS_SOLDIER)
 
 
-def test_packs_expire(game):
-    game.add_pack("old@localhost", PACK_MEDICPACK, TEAM_ALLIED, 1, 0, 1, now=0)
-    game.add_pack("new@localhost", PACK_AMMOPACK, TEAM_ALLIED, 1, 0, 1, now=10)
-    game.remove_expired_packs(now=PACK_AUTODESTROY_TIMEOUT)
-    assert list(game.din_objects) == ["new@localhost"]
-    stats = game.game_statistic.team_statistic[TEAM_ALLIED].packs[PACK_MEDICPACK]
-    assert stats.not_taken == 1
+async def test_ticks_send_perceptions_and_end_the_game(mgr):
+    await started(mgr)
+    spy = Spy()
+    finished = []
+
+    async def inform(winner, behaviour):
+        finished.append(winner)
+
+    mgr.inform_game_finished = inform
+    for _ in range(mgr.rules.perception_every):
+        await mgr.tick(spy)
+    perceptions = [m for m in spy.sent if m.get_metadata("performative") == "perception"]
+    assert {str(m.to) for m in perceptions} == {"a@localhost", "x@localhost"}
+    mgr.world.kill(mgr.world.troops["a@localhost"])
+    await mgr.tick(spy)
+    assert finished == ["AXIS"]
 
 
-async def test_a_troop_takes_a_pack_without_messages_to_the_pack(game):
-    game.agents["shooter@localhost"].health = 50
-    game.add_pack("medicpack_m_1@localhost", PACK_MEDICPACK, TEAM_ALLIED, 129, 0, 128)
-    spy = SendSpy()
-    taken = await game.check_objects_at_step("shooter@localhost", spy)
-    assert len(taken) == 1
-    assert "medicpack_m_1@localhost" not in game.din_objects
-    assert spy.sent == []  # the pack is not an agent: nobody to tell
-    game.remove_expired_packs(now=float("inf"))  # taken packs do not expire later
+async def test_medics_drop_packs_through_the_manager(mgr):
+    mgr.handle_init(init("m@localhost", type_=CLASS_MEDIC))
+    mgr.handle_init(init("x@localhost", team=TEAM_AXIS))
+    mgr.add_behaviour = lambda *args, **kwargs: None
+    await mgr.start_match(Spy())
+    packs = mgr.handle_command(message("m@localhost", {"cmd": "drop"}))
+    assert packs and all(p.type == PACK_MEDICPACK for p in packs)
+
+
+def test_render_message_keeps_the_tcp_format(mgr):
+    mgr.handle_init(init("a@localhost"))
+    msg = render_message(mgr.world.snapshot())
+    agent = msg[Msg.AGENTS][0]
+    assert agent[Msg.CONTENT_NAME] == "a" and agent[Msg.CONTENT_HEALTH] == 100
+    assert msg[Msg.PACKS][0][Msg.CONTENT_NAME] == 1  # the flag

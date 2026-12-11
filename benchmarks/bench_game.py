@@ -1,4 +1,4 @@
-"""Benchmark full pygomas games: CPU of each process, DATA round trips and manager load.
+"""Benchmark full pygomas games: CPU of each process, manager tick cost and game pace.
 
 Runs, for each number of troops, a real game (embedded XMPP server on free ports, manager,
 troops) and prints one row per game:
@@ -15,7 +15,6 @@ import json
 import os
 import re
 import socket
-import statistics
 import subprocess
 import sys
 import tempfile
@@ -110,26 +109,29 @@ def game(n, match_time, map_name, keep):
 
     manager_log = open(os.path.join(workdir, "manager.log")).read()
     run_log = open(os.path.join(workdir, "run.log")).read()
-    load = re.search(r"Manager load: (\d+) DATA answered \((\d+)/s\), ([\d.]+) ms", manager_log)
-    match = re.search(r"Match took ([\d.]+) seconds", manager_log)
-    troops = [
-        (int(a), float(avg), float(mx), int(resent))
-        for a, avg, mx, resent in re.findall(
-            r"DATA load: (\d+) answers, round trip avg ([\d.]+) ms max ([\d.]+) ms, (\d+) resent",
-            run_log,
-        )
-    ]
+    load = re.search(
+        r"Manager load: (\d+) ticks \(([\d.]+) game s in ([\d.]+) s\), ([\d.]+) ms per tick "
+        r"\(max ([\d.]+) ms\), (\d+) perceptions \((\d+)/s\)",
+        manager_log,
+    )
+    winner = re.search(r"GAME FINISHED: winner (\S+) \(([^)]*)\)", manager_log)
+    stats_path = os.path.join(workdir, "stats.txt")
+    stats = open(stats_path).read() if os.path.exists(stats_path) else ""
+    shots = sum(int(v) for v in re.findall(r"\* TOTAL:\s+(\d+)", stats))
+    alive = sum(int(v) for v in re.findall(r"\* Alive:\s+(\d+)", stats))
     row = {
         "troops": total,
         "ok": run_code == 0 and manager_code == 0 and not has_errors(manager_log + run_log),
-        "match_s": float(match.group(1)) if match else 0.0,
+        "winner": "{} ({})".format(*winner.groups()) if winner else "?",
+        "game_s": float(load.group(2)) if load else 0.0,
+        "wall_s": float(load.group(3)) if load else 0.0,
         "manager_cpu_pct": 100 * manager_cpu / manager_wall,
         "run_cpu_pct": 100 * run_cpu / run_wall,
-        "data_per_s": int(load.group(2)) if load else 0,
-        "answer_ms": float(load.group(3)) if load else 0.0,
-        "rtt_avg_ms": statistics.mean(t[1] for t in troops) if troops else 0.0,
-        "rtt_max_ms": max((t[2] for t in troops), default=0.0),
-        "resent": sum(t[3] for t in troops),
+        "tick_ms": float(load.group(4)) if load else 0.0,
+        "tick_max_ms": float(load.group(5)) if load else 0.0,
+        "perceptions_per_s": int(load.group(7)) if load else 0,
+        "shots": shots,
+        "dead": total - alive if stats else 0,
         "workdir": workdir,
     }
     if not keep and row["ok"]:
@@ -150,8 +152,8 @@ def main():
     args = parser.parse_args()
 
     header = (
-        "| troops | ok | match s | manager CPU % | troops CPU % | DATA/s | answer ms "
-        "| round trip avg ms | round trip max ms | resent |"
+        "| troops | ok | winner | game s / wall s | manager CPU % | troops CPU % "
+        "| tick ms avg / max | perceptions/s | shots | dead |"
     )
     print(header)
     print("|" + "---|" * (header.count("|") - 1))
@@ -160,9 +162,9 @@ def main():
         row = game(n, args.time, args.map, args.keep)
         rows.append(row)
         print(
-            "| {troops} | {ok} | {match_s:.1f} | {manager_cpu_pct:.0f} | {run_cpu_pct:.0f} "
-            "| {data_per_s} | {answer_ms:.3f} | {rtt_avg_ms:.1f} | {rtt_max_ms:.0f} "
-            "| {resent} |".format(**row),
+            "| {troops} | {ok} | {winner} | {game_s:.1f} / {wall_s:.1f} | {manager_cpu_pct:.0f} "
+            "| {run_cpu_pct:.0f} | {tick_ms:.2f} / {tick_max_ms:.1f} | {perceptions_per_s} "
+            "| {shots} | {dead} |".format(**row),
             flush=True,
         )
         if not row["ok"]:

@@ -9,45 +9,47 @@ Read `MEMORY.md` first for the current state of the project and decisions in fli
 
 Three kinds of OS processes talk to each other:
 
-1. **Manager process** (`pygomas manager`): `Manager` agent (game referee, physics, line of
-   sight, shots, packs, end-of-game) + `ServiceAgent` (yellow pages: who offers medic/ammo/
-   backup per team) + `ObjectivePack` agent (the flag) + a TCP render server (`server.py`,
-   port 8001, length-prefixed msgpack).
+1. **Manager process** (`pygomas manager`): the `Manager` agent is the **referee**: it owns a
+   `GameWorld` (`pygomas/game/`: state, `Rules`, `GameMode`) and runs it at a fixed tick
+   (20/s); + `ServiceAgent` (yellow pages: who offers medic/ammo/backup per team) + a TCP
+   render server (`server.py`, port 8001, length-prefixed msgpack).
 2. **Troops process** (`pygomas run -g game.json`): one `BDITroop` subclass per player
    (`BDISoldier`, `BDIMedic`, `BDIFieldOp`, or user classes loaded via `"rank": "module.Class"`).
-   Medic/ammo packs they drop are kept by the **manager** (`Manager.add_pack`, one `PACK`
-   message, they expire after 25 s); only the flag is an agent of its own.
+   A troop is a BDI mind: it sends **commands** and mirrors its body from **perceptions**.
 3. **Render** (`pygomas render | dump | replay`): pygame or curses client of the TCP server.
 
 All agents communicate via XMPP (SPADE 4, slixmpp). An XMPP server is needed: either
 `pygomas manager --embedded-xmpp-server` (domain `localhost`) or `spade run --host <domain>`.
 The server domain **must equal** the JID domain or messages are silently lost.
 
-Message protocol: metadata key `"performative"` selects the behaviour (see
-`ontology.Performative`), body is JSON whose keys come from `ontology.Action` / `Belief`.
-Troops send `DATA` every 50 ms to the manager, which answers with packs taken + objects in FOV;
-those become BDI beliefs (`enemies_in_fov`, `friends_in_fov`, `packs_in_fov`, …).
+Message protocol (v2, 0.7.0): metadata key `"performative"` selects the behaviour (see
+`ontology.Performative`). Troop → manager: `init` (repeated until the match starts),
+`command` (`{"cmd": goto|stop|look_at|turn|shoot|drop, ...}`). Manager → troop: `init` (map),
+`objective` (mode beliefs + first perception), `perception` (10/s: body, fov, events), `game`.
+The manager never trusts a troop's position/health/ammo: only the world changes them.
+Design and plan: `docs/architecture.md`.
 
 ## Layout
 
 ```
 pygomas/
   cli.py            click entry point (manager, run, render, dump, replay, help)
-  manager.py        Manager agent (largest file; game logic lives here)
+  manager.py        Manager agent: XMPP adapter of the GameWorld (tick, commands, perceptions)
+  game/             world.py (GameWorld: state + rules), rules.py, modes.py (CaptureTheFlag), events.py
   server.py         TCP render server + TCP/Msg IntEnums (127.0.0.1 by default, size limits)
   protocol.py       parse_body / sent_by / bare / REPLY_TIMEOUT: safe message handling
   ontology.py       StrEnums: Action, Performative, Service, Belief  ← protocol vocabulary
   config.py         constants (teams, max health/ammo…) and map data path
   map.py, stats.py  terrain map loading, end-of-game statistics
   agents/           agent.py (AbstractAgent mixin), service.py, bditroop.py (+ soldier/medic/fieldop)
-  packs/            pack constants; ObjectivePack (flag) agent; MedicPack/AmmoPack agents (legacy, unused)
+  packs/            pack constants only (packs and the flag are world objects)
   ASL/              default AgentSpeak behaviour per rank
   algorithms/       jps.py (used), a_star.py
   behaviours.py     exception-safe SPADE behaviours (use these)
   render/           renderlite.py (pygame-ce), textviewer.py (curses)
   maps/, assets/    game data shipped with the package
 docs/               Sphinx docs (usage.rst is the student manual) + migration_spade4.md
-benchmarks/         bench_game.py: real games with 10/30/60 troops, CPU and DATA latency
+benchmarks/         bench_game.py: real games with 10/30/60 troops, CPU, tick cost, game pace
 tests/              pytest: unit tests + test_integration.py (real game, marker `integration`)
 pyproject.toml      single source of metadata, deps and version; uv.lock pins everything
 .github/workflows/  CI: ruff + pytest on 3.11–3.14 (+ win/mac) + integration game
@@ -99,6 +101,10 @@ where teams meet quickly (shots, deaths, packs, flag).
 - Import behaviours from `pygomas.behaviours`, never from `spade.behaviour`: plain SPADE
   behaviours die on the first exception (later messages show up as "No behaviour matched").
   Ours log the traceback and keep running, so always look for the first traceback.
+- Game rules go in `pygomas/game` (world or a `GameMode`), never in the manager or the troops;
+  the world has unit tests without XMPP (`tests/test_world.py`).
+- A troop's body (`health`, `ammo`, `movement`...) is a read-only mirror: never compute game
+  state in `BDITroop`.
 - Perceptions with several values (`*_in_fov`): use `BDITroop.perceive(name, values)`, never
   repeated `bdi.set_belief` (spade-bdi ≥0.4 keeps one belief per name and arity).
 - Plan failures in a troop's ASL drop the failed intention and the agent goes on (native in

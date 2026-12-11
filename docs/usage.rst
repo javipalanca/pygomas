@@ -88,14 +88,14 @@ This section describes first the predefined types of agents provided by pyGOMAS
 (both system agents and regular, playing agents). Then, it discusses the possibility
 of creating new types to better support the strategy designed by a player, if necessary.
 
-The pyGOMAS incorporates three types of system agents which globally support the game on
+The pyGOMAS incorporates two types of system agents which globally support the game on
 top of the functionality of the SPADE platform:
 
-* **Manager**. This is the system agent which controls the main aspects of the game, including the interactions between the playing agents and the environment (battlefield) and the interface with the render engine (viewer). As explained below, the manager can interact with different types of render engines, both 2D and 3D.
+* **Manager**. This is the system agent which controls the game: it is the **referee**. It keeps the state of the battlefield (where every troop is, its health and ammunition, the packs and the flag), moves the troops, decides what every shot hits, and tells each troop what it perceives. Troops only send it commands (go to a place, shoot, turn, drop packs...): they cannot change their own position, health or ammunition. The manager also feeds the render engines (viewers). As explained below, the manager can interact with different types of render engines, both 2D and 3D.
 
 * **Service**. The purpose of this system agent is to offer a yellow pages service to the playing agents. The yellow pages inform about the catalogue of services provided by each agent to its fellow agents in the team. There are some predefined registered services for each agent, and every agent may register new, ad-hoc services, specific to its strategy and role in the team. When an agent dies, the Service agent automatically removes all its services (predefined or otherwise) from the catalogue.
 
-* **Pack**. Packs are modeled as system agents which have a location in the environment, and they can interact with the playing agents. There are three types of pack (system) agents: medic packs, which add health to agents when picked up; ammo packs, which add ammunition to agents when picked up; and objective packs, which represent the goal of the game (in this case, the flag). During the game, medic and ammo packs can be dynamically created and dropped on the battlefield for agents to pick them up, and they can also be destroyed. However, there is only one flag which exists throughout the game, and it cannot be destroyed.
+Besides the agents, the battlefield has **packs**: objects which have a location in the environment, kept by the manager. There are three types of packs: medic packs, which add health to agents when picked up; ammo packs, which add ammunition to agents when picked up; and objective packs, which represent the goal of the game (in this case, the flag). During the game, medic and ammo packs can be dynamically created and dropped on the battlefield for agents to pick them up, and they can also be destroyed. However, there is only one flag which exists throughout the game, and it cannot be destroyed.
 
 Regarding the playing agents, pyGOMAS offers three basic “troop” agent types to both teams, each of
 which with a particular role within the team. In terms of code, the following three agent classes
@@ -146,8 +146,8 @@ stored as a log file. In this “blind” mode, only the result (the winning tea
 of the match. Conversely, a render engine can be executed stand-alone to “replay” a previously
 played game, simply by being provided with the corresponding log file of the match.
 
-As explained in the previous section, inside the SPADE subsystem there are four classes of SPADE
-agents: Pack, Manager, Service and BDITroop, with this latter specialized in the three initial types
+As explained in the previous section, inside the SPADE subsystem there are three classes of SPADE
+agents: Manager, Service and BDITroop, with this latter specialized in the three initial types
 of troop agents available for each team (Soldier, Medic and FieldOps). Regarding the render engine
 subsystem, there are currently three different render engines available in pyGOMAS. From the simplest
 to the most sophisticated, the first one would be the text engine, which displays the battlefield and
@@ -593,7 +593,7 @@ The list of the main available beliefs available for troop agents is:
 * **friends_in_fov(ID, TYPE, ANGLE, DIST, HEALTH, [X,Y,Z])**: This belief tells the agent that a fellow teammate is visible in its view cone. The set of values is equivalent to the previous belief.
 * **packs_in_fov(ID, TYPE, ANGLE, DIST, HEALTH, [X,Y,Z])**: This belief tells the agent that a pack is visible in its view cone. In this case, the TYPE corresponds to 1001 (MEDICPACK), 1002 (AMMOPACK), 1003 (FLAG).
 
-There is one ``enemies_in_fov``, ``friends_in_fov`` or ``packs_in_fov`` belief for each object in the view cone, perceived again every 50 ms: their ``+`` plans run for every visible object on each perception, even if it did not move, and the beliefs of objects that are no longer visible are removed.
+There is one ``enemies_in_fov``, ``friends_in_fov`` or ``packs_in_fov`` belief for each object in the view cone, perceived again with every perception (10 times per game second by default): their ``+`` plans run for every visible object on each perception, even if it did not move, and the beliefs of objects that are no longer visible are removed.
 
 
 
@@ -614,13 +614,15 @@ Some of the main actions related to the environment are the following:
 * **.reload**: Create a ammo pack (this is reserved for fieldop troops).
 
 Actions `.cure` and `.reload` generate a different number of packets depending on an internal
-value of the agent (called stamina). This stamina value is consumed each time the agent runs
-these actions, and it is replenished periodically (after a given time). This limits the number
-of packets which agents can generate and prevents agents from continuously generating packets.
+value of the agent (called power): every pack costs 25 points of power, and power grows back one
+point per second (up to 100). This limits the number of packets which agents can generate and
+prevents agents from continuously generating packets.
 
-All these actions internally produce communication with the Manager agent in pyGOMAS, which
-executes the corresponding actions to the simulated environment and then displays them in the
-render engine.
+All these actions are **commands** sent to the Manager agent, which decides what happens in the
+battlefield (following the rules of the game) and then displays it in the render engine. A troop
+learns the result in its next perception: for instance, ``.goto`` returns at once, the troop starts
+walking with the next tick of the game, and ``target_reached`` is added when it arrives. The manager
+also limits what troops can do: speed, shots per command (5) and per second (10), ammunition, power.
 
 For example, the following plan tells a soldier to go and get a pack when it becomes visible
 (if the pack is not the flag):
@@ -951,9 +953,9 @@ Below there is another example featuring an action that makes a fieldops agent m
                 while (self.map.can_walk(randX, randZ) == False):
                     randX = random.randrange(self.map.get_size_x() - 10)
                     randZ = random.randrange(self.map.get_size_z() - 10)
-                self.movement.destination.x = randX
-                self.movement.destination.z = randZ
-                self.bdi.set_belief(DESTINATION, tuple((randX, 0, randZ),))
+                # the manager finds the path and moves the troop;
+                # destination(...) and target_reached(...) come in the perceptions
+                self.goto(randX, 0, randZ)
                 yield
 
 
@@ -1069,6 +1071,13 @@ Attributes of AbstractAgent
 Attributes of BDITroop
 ~~~~~~~~~~~~~~~~~~~~~~
 
+The state of the troop's body (``health``, ``ammo``, ``power``, ``movement``, ``destinations``,
+``fov_objects``, ``is_objective_carried``) is a **read-only copy** of what the manager says, updated
+with every perception. Assigning ``self.health`` or ``self.ammo`` raises an error, and changing
+``self.movement`` has no effect on the game. To act, call the methods that send commands to the
+manager: ``self.goto(x, y, z)``, ``self.stop_moving()``, ``self.look_at(x, y, z)``,
+``self.turn(angle)``, ``self.shoot(shots, x, y, z)`` and ``self.drop_packs()``.
+
 * ``manager``: jid of the Manager Agent.
 * ``service``: jid of the Service Agent.
 * ``is_objective_carried``: (true/false) indicates whether the flag is carried or not.
@@ -1086,8 +1095,7 @@ Attributes of BDITroop
     * ``map.axis_base.get_init_x()``, ``map.axis_base.get_init_y()``, ``map.axis_base.get_init_z()``.
     * ``map.axis_base.get_end_x()``, ``map.axis_base.get_end_y()``, ``map.axis_base.get_end_z()``.
 
-    * ``velocity_value``: current speed of the agent.
-    * ``destinations``: ordered list of the next destinations of the agent.
+    * ``destinations``: the cells of the path the agent is walking (decided by the manager).
 
 * Movement:
     * ``movement.velocity.x``, ``movement.velocity.y``, ``movement.velocity.z``.

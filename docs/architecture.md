@@ -142,8 +142,8 @@ The hooks students override (`perform_injury_action`, `get_agent_to_aim`...) sta
 
 | Step | Content | Breaks |
 |---|---|---|
-| 1 | `pygomas/game/`: `GameWorld`, `Rules`, `GameMode`, `CaptureTheFlag`, events, perceptions, snapshots; unit tests | nothing (new code) |
-| 2 | Manager runs the world on a fixed tick, protocol v2; troops send commands and mirror their body; flag inside the world; integration test and benchmark | protocol between troops and manager; Python troops that wrote their body |
+| 1 ✅ | `pygomas/game/`: `GameWorld`, `Rules`, `GameMode`, `CaptureTheFlag`, events, perceptions, snapshots; unit tests | nothing (new code) |
+| 2 ✅ | Manager runs the world on a fixed tick, protocol v2; troops send commands and mirror their body; flag inside the world; integration test and benchmark | protocol between troops and manager; Python troops that wrote their body |
 | 3 | Replay files; web viewer (live and replays); `pygomas replay` | nothing |
 | 4 | `--seed`; results file; `pygomas tournament` | nothing |
 | later | `BDIGameMode` and more modes | — |
