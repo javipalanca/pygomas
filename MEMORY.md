@@ -30,4 +30,6 @@ replace stale entries instead of appending history (that belongs in `HISTORY.rst
 
 ## Next steps
 1. Maintainer: review, tag/publish 0.6.0 (`uv build && uv publish`).
-2. Further improvements to be discussed (the list above is a good start).
+2. Stability/speed plan for 0.7.0 (SPADE 4.3, SPADE-BDI 0.4): `docs/improvement_plan.md`.
+   Decisions D1–D3 pending. Upgrading as-is breaks `*_in_fov` (only last value kept) and
+   the integration test (pyjabber 0.5.2 shutdown traceback).
