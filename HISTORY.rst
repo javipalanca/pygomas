@@ -33,6 +33,10 @@ New:
 * Idle troops no longer use CPU while they wait (spade-bdi 0.4), and they don't publish
   their reasoning as events unless they are created with ``trace=True``.
 * ``BDITroop.perceive(name, values)`` sets a perception with several values.
+* Medic and ammo packs are no longer XMPP agents: the troop sends one message and the manager
+  keeps the pack (it expires after 25 s, as before). No login per pack, much less load on the
+  XMPP server. ``BDITroop.drop_pack()`` does it; ``.cure``/``.reload`` are unchanged. Every
+  pack has its own id in the renders (two packs could share one and one was not drawn).
 
 Fixes:
 

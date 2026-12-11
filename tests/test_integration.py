@@ -59,7 +59,8 @@ def free_port():
 # exact message is ignored; any other traceback still fails the test. Remove this helper
 # and require the fixed pyjabber when it is published.
 _PYJABBER_EXIT_NOISE = re.compile(
-    r"Exception ignored in: <function StreamAlivenessMonitor\.__del__ at 0x[0-9a-f]+>\n"
+    r"Exception ignored (?:in: <function StreamAlivenessMonitor\.__del__ at 0x[0-9a-f]+>"
+    r"|while calling deallocator <function StreamAlivenessMonitor\.__del__ at 0x[0-9a-f]+>:)\n"
     r"Traceback \(most recent call last\):\n"
     r"(?:  .*\n)*?"
     r"RuntimeError: Event loop is closed\n"
@@ -84,8 +85,16 @@ def test_full_game(tmp_path):
         {"rank": "BDIMedic", "name": "medic", "password": "secret"},
         {"rank": "BDIFieldOp", "name": "fieldop", "password": "secret"},
     ]
+    # The axis medic and field op drop their packs as soon as they know the flag: packs are
+    # created (and kept by the manager) in every game.
+    (tmp_path / "drop_medic.asl").write_text("+flag(F) <- .cure.\n")
+    (tmp_path / "drop_ammo.asl").write_text("+flag(F) <- .reload.\n")
+    drops = {"BDIMedic": "drop_medic.asl", "BDIFieldOp": "drop_ammo.asl"}
     game = {
-        "axis": [dict(t, name=f"{t['name']}_axis") for t in team],
+        "axis": [
+            dict(t, name=f"{t['name']}_axis", **({"asl": drops[t["rank"]]} if t["rank"] in drops else {}))
+            for t in team
+        ],
         "allied": [dict(t, name=f"{t['name']}_allied") for t in team],
     }
     (tmp_path / "game.json").write_text(json.dumps(game))
@@ -125,6 +134,10 @@ def test_full_game(tmp_path):
         assert "Traceback" not in text, f"{name}:\n{text[-3000:]}"
         assert "No behaviour matched" not in text, name
     assert "Manager (Accepted Agents): 8" in output["manager"]
+    # Medic and ammo packs are kept by the manager (no XMPP agent per pack).
+    assert "Added DinObject DO(MEDIC" in output["manager"]
+    assert "Added DinObject DO(AMMO" in output["manager"]
+    assert "could not create" not in output["run"]
     assert "GAME FINISHED" in output["manager"]
     # The match clock starts when every troop has joined, not when the manager starts.
     assert "match started" in output["manager"]

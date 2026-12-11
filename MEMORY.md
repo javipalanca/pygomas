@@ -7,7 +7,7 @@ replace stale entries instead of appending history (that belongs in `HISTORY.rst
 - `develop` = 0.6.0 (unreleased, not on PyPI): SPADE 4.3 + spade_bdi 0.4, Python 3.11–3.14.
 - Improvement plan in `docs/improvement_plan.md`: Phase 1 done; D1 = (b), D2 = fix pyjabber +
   temporary test filter, D3 = packs inside the manager (approved).
-- Tests: 50 unit (3.11–3.14) + 1 integration game, all green.
+- Tests: 58 unit (3.11–3.14) + 1 integration game (packs included), all green.
 
 ## Verified facts (don't re-investigate)
 - XMPP server domain must equal JID domain (`spade run --host localhost`); otherwise
@@ -29,7 +29,10 @@ replace stale entries instead of appending history (that belongs in `HISTORY.rst
 - Render server listens on all interfaces, no max message size → Phase 2.
 - No `--xmpp-port`; ruff `F841` ignored; `Vector3D.__len__` returns float.
 
+- Medic/ammo packs live in the manager (D3 done); `packs/medicpack.py`/`ammopack.py` are
+  legacy agents nobody uses (kept for old imports; the manager still accepts them).
+
 ## Next steps
-1. Phase 3.3 / D3: packs managed by the manager instead of one XMPP agent per pack.
-2. Release pyjabber with the fix, require it, drop the integration-test filter.
-3. Phases 2–5 of `docs/improvement_plan.md`.
+1. Release pyjabber with the fix, require it, drop the integration-test filter.
+2. Phases 2–5 of `docs/improvement_plan.md` (Phase 2: request/reply correlation, render
+   server hardening, message validation).

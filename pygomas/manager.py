@@ -1,5 +1,6 @@
 import asyncio
 import datetime
+import itertools
 import os
 import json
 import math
@@ -23,7 +24,14 @@ from pygomas.agents.agent import AbstractAgent, LONG_RECEIVE_WAIT
 from pygomas.agents.bditroop import CLASS_SOLDIER
 from pygomas.agents.service import ServiceAgent
 from pygomas.packs.objpack import ObjectivePack
-from pygomas.packs.pack import PACK_NAME, PACK_NONE, PACK_OBJPACK, PACK_MEDICPACK, PACK_AMMOPACK
+from pygomas.packs.pack import (
+    PACK_AMMOPACK,
+    PACK_AUTODESTROY_TIMEOUT,
+    PACK_MEDICPACK,
+    PACK_NAME,
+    PACK_NONE,
+    PACK_OBJPACK,
+)
 from pygomas.utils.mobile import Mobile
 from pygomas.utils.sight import Sight
 from pygomas.utils.vector import Vector3D
@@ -83,6 +91,10 @@ class DinObject:
         self.is_taken = False
         self.owner = 0
         self.jid = None
+        self.render_id = 0
+        # Medic and ammo packs live in the manager: they disappear at this time.monotonic()
+        # deadline. None for packs that are agents of their own (the flag).
+        self.expires_at = None
 
 
 class Manager(AbstractAgent, Agent):
@@ -120,6 +132,7 @@ class Manager(AbstractAgent, Agent):
         self.service_agent = ServiceAgent(jid=self.service_jid, password=service_passwd)
         self.render_server = Server(map_name=self.map_name, port=self.port)
         self.din_objects = dict()
+        self._render_ids = itertools.count(2)  # 1 is the flag
         self.map = TerrainMap()
         self.game_finished = False
 
@@ -439,15 +452,12 @@ class Manager(AbstractAgent, Agent):
                     action = content[Action.ACTION]
 
                     if action == Action.DESTROY:
-                        self.agent.game_statistic.pack_destroyed(
-                            self.agent.din_objects[id_]
-                        )
-
-                        try:
-                            del self.agent.din_objects[id_]
-                            logger.info("Pack removed")
-                        except KeyError:
+                        din_object = self.agent.din_objects.pop(id_, None)
+                        if din_object is None:
                             logger.info("Pack {} cannot be erased".format(id_))
+                        else:
+                            self.agent.game_statistic.pack_destroyed(din_object)
+                            logger.info("Pack removed")
                         return
 
                     if action == Action.CREATE:
@@ -458,13 +468,20 @@ class Manager(AbstractAgent, Agent):
                         y = float(content[Action.Y])
                         z = float(content[Action.Z])
 
+                        troop = self.agent.agents.get(str(msg.sender.bare))
+                        if troop is not None:
+                            # A medic or a field op drops a pack: the manager keeps it.
+                            self.agent.add_pack(str(id_), type_, troop.team, x, y, z)
+                            return
+
+                        # A pack that is an agent of its own (the flag)
                         din_object = DinObject()
                         din_object.jid = msg.sender
                         din_object.type = type_
                         if din_object.type == PACK_OBJPACK:
                             din_object.render_id = 1
                         else:
-                            din_object.render_id = abs(hash(din_object.jid)) % 1024
+                            din_object.render_id = next(self.agent._render_ids)
                         din_object.team = team
                         din_object.position.x = x
                         din_object.position.y = y
@@ -482,6 +499,51 @@ class Manager(AbstractAgent, Agent):
         template = Template()
         template.set_metadata(str(Performative.PERFORMATIVE), str(Performative.PACK))
         self.add_behaviour(PackManagementResponderBehaviour(), template)
+
+        class PackExpiryBehaviour(PeriodicBehaviour):
+            async def run(self):
+                self.agent.remove_expired_packs()
+
+        self.add_behaviour(PackExpiryBehaviour(period=1))
+
+    def add_pack(self, name, type_, team, x, y, z, now=None):
+        """Put a medic or ammo pack dropped by a troop on the map.
+
+        Returns:
+            The new ``DinObject``, or None if the request is not valid.
+        """
+        if type_ not in (PACK_MEDICPACK, PACK_AMMOPACK):
+            logger.warning("Ignoring a pack of type {} from {}".format(type_, name))
+            return None
+        if name in self.din_objects:
+            logger.warning("Ignoring a pack with a repeated name: {}".format(name))
+            return None
+        if not all(math.isfinite(v) for v in (x, y, z)):
+            logger.warning("Ignoring the pack {} at ({}, {}, {})".format(name, x, y, z))
+            return None
+        din_object = DinObject()
+        din_object.jid = name
+        din_object.type = type_
+        din_object.team = team
+        din_object.render_id = next(self._render_ids)
+        din_object.position.x = x
+        din_object.position.y = y
+        din_object.position.z = z
+        now = time.monotonic() if now is None else now
+        din_object.expires_at = now + PACK_AUTODESTROY_TIMEOUT
+        self.din_objects[name] = din_object
+        self.game_statistic.pack_created(din_object, team)
+        logger.info("Added DinObject {}".format(din_object))
+        return din_object
+
+    def remove_expired_packs(self, now=None):
+        """Remove the medic and ammo packs that nobody took in time."""
+        now = time.monotonic() if now is None else now
+        for name, din_object in list(self.din_objects.items()):
+            if din_object.expires_at is not None and din_object.expires_at <= now:
+                del self.din_objects[name]
+                self.game_statistic.pack_destroyed(din_object)
+                logger.info("Pack {} expired".format(name))
 
     # Behaviour to inform all agents that game has finished by time
     def launch_game_timeout_inform_behaviour(self):
@@ -615,13 +677,14 @@ class Manager(AbstractAgent, Agent):
                             din_object.position.z = self.map.get_target_z()
                             content = {Action.TYPE: type_, Action.QTY: 0, Belief.TEAM: TEAM_AXIS}
 
-                # // Send a destroy/taken msg to pack and an inform msg to agent
+                # Tell the pack, if it is an agent (the flag), and the troop (in the reply)
                 if content:
                     content = json.dumps(content)
-                    msg = Message(to=owner)
-                    msg.set_metadata(str(Performative.PERFORMATIVE), str(Belief.PACK_TAKEN))
-                    msg.body = content
-                    await behaviour.send(msg)
+                    if din_object.expires_at is None:
+                        msg = Message(to=owner)
+                        msg.set_metadata(str(Performative.PERFORMATIVE), str(Belief.PACK_TAKEN))
+                        msg.body = content
+                        await behaviour.send(msg)
                     packs.append(content)
         return packs
 

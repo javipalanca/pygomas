@@ -1,3 +1,6 @@
+"""Legacy medic pack *agent*. Troops no longer create it: since 0.6.0 the manager keeps
+the packs (``BDITroop.drop_pack``). Kept for code that still imports or starts it.
+"""
 import asyncio
 import json
 from datetime import datetime, timedelta

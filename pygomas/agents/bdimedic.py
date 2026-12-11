@@ -5,7 +5,7 @@ from pygomas.behaviours import OneShotBehaviour
 
 from pygomas.config import POWER_UNIT
 from pygomas.ontology import Service
-from pygomas.packs.medicpack import MedicPack
+from pygomas.packs.pack import PACK_MEDICPACK
 from .bditroop import BDITroop, CLASS_MEDIC
 
 
@@ -67,10 +67,7 @@ class BDIMedic(BDITroop):
                 )
 
             try:
-                pack = MedicPack(
-                    name=name, passwd="secret", x=x, z=z, manager_jid=self.manager
-                )
-                await pack.start()
+                await self.drop_pack(PACK_MEDICPACK, name, x, z)
             except Exception as e:
                 logger.warning(
                     "Medic {} could not create MedicPack: {}".format(self.name, e)

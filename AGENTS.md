@@ -15,7 +15,8 @@ Three kinds of OS processes talk to each other:
    port 8001, length-prefixed msgpack).
 2. **Troops process** (`pygomas run -g game.json`): one `BDITroop` subclass per player
    (`BDISoldier`, `BDIMedic`, `BDIFieldOp`, or user classes loaded via `"rank": "module.Class"`).
-   Medic/ammo packs they drop are **separate SPADE agents** started in this process.
+   Medic/ammo packs they drop are kept by the **manager** (`Manager.add_pack`, one `PACK`
+   message, they expire after 25 s); only the flag is an agent of its own.
 3. **Render** (`pygomas render | dump | replay`): pygame or curses client of the TCP server.
 
 All agents communicate via XMPP (SPADE 4, slixmpp). An XMPP server is needed: either
@@ -38,7 +39,7 @@ pygomas/
   config.py         constants (teams, max health/ammo…) and map data path
   map.py, stats.py  terrain map loading, end-of-game statistics
   agents/           agent.py (AbstractAgent mixin), service.py, bditroop.py (+ soldier/medic/fieldop)
-  packs/            Pack agents: medic, ammo, objective (flag)
+  packs/            pack constants; ObjectivePack (flag) agent; MedicPack/AmmoPack agents (legacy, unused)
   ASL/              default AgentSpeak behaviour per rank
   algorithms/       jps.py (used), a_star.py
   behaviours.py     exception-safe SPADE behaviours (use these)

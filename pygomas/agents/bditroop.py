@@ -952,6 +952,33 @@ class BDITroop(AbstractAgent, BDIAgent):
                 ),
             )
 
+    async def drop_pack(self, pack_type, name, x, z):
+        """Ask the manager to put a medic or ammo pack at (x, z).
+
+        The manager keeps the pack (no XMPP agent per pack): it is shown in the renders and
+        the fields of view, it is given to the first troop that steps on it, and it
+        disappears after ``PACK_AUTODESTROY_TIMEOUT`` seconds.
+
+        Args:
+            pack_type: ``PACK_MEDICPACK`` or ``PACK_AMMOPACK``.
+            name: an identifier for the pack, unique in the game.
+            x, z: the position of the pack.
+        """
+        msg = Message(to=self.manager)
+        msg.set_metadata(str(Performative.PERFORMATIVE), str(Performative.PACK))
+        msg.body = json.dumps(
+            {
+                Belief.NAME: name,
+                Belief.TEAM: self.team,
+                Action.ACTION: Action.CREATE,
+                Action.TYPE: pack_type,
+                Action.X: x,
+                Action.Y: 0,
+                Action.Z: z,
+            }
+        )
+        await self.send(msg)
+
     def perceive(self, name, values):
         """Replace the beliefs ``name`` with one belief per value, perceived again.
 

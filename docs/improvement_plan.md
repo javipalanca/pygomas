@@ -95,7 +95,8 @@ is a separate PR against `develop`.
    to the walls (`intersect_with_walls`) for *every* pair of agents, before checking the view
    radius and angle. Check squared distance and angle first, raycast last; precompute
    positions once per tick (numpy) and cache each troop's FOV for that tick.
-3. **Packs without XMPP agents**: every medic/ammo pack is a new SPADE agent (XMPP connect +
+3. ✅ **Packs without XMPP agents** (done: `BDITroop.drop_pack`, `Manager.add_pack`,
+   `remove_expired_packs`; the flag stays an agent): every medic/ammo pack is a new SPADE agent (XMPP connect +
    registration) that lives a few seconds. Manage packs inside the manager (same ASL actions
    `.create_medic_pack`/`.create_ammo_pack`, same beliefs). Fewer logins, fewer failure modes,
    less load on the XMPP server. Biggest structural win for 60-agent games.
