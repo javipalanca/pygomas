@@ -89,23 +89,42 @@ is a separate PR against `develop`.
 6. Small bugs and debt: `Vector3D.__len__` returns a float; remove `F841` ignore; enable ruff
    `B`, `UP`, `ASYNC`, `SIM`; format with ruff format; `--xmpp-port` option.
 
-### Phase 3 – Speed (measure first)
-1. **Benchmark harness** (`tests/bench` or `pygomas bench`): 10/30/60 troops on `map_arena`,
-   embedded server; record CPU per process, DATA round-trip latency, manager tick lag and
-   messages/s. Commit a baseline table; every later step must show its gain.
-2. **Field of view in the manager** (`get_objects_in_field_of_view`): today it ray-marches
-   to the walls (`intersect_with_walls`) for *every* pair of agents, before checking the view
-   radius and angle. Check squared distance and angle first, raycast last; precompute
-   positions once per tick (numpy) and cache each troop's FOV for that tick.
-3. ✅ **Packs without XMPP agents** (done: `BDITroop.drop_pack`, `Manager.add_pack`,
-   `remove_expired_packs`; the flag stays an agent): every medic/ammo pack is a new SPADE agent (XMPP connect +
-   registration) that lives a few seconds. Manage packs inside the manager (same ASL actions
-   `.create_medic_pack`/`.create_ammo_pack`, same beliefs). Fewer logins, fewer failure modes,
-   less load on the XMPP server. Biggest structural win for 60-agent games.
-4. Lighter messages: fewer redundant fields in `DATA`, faster JSON (`orjson`) only if the
-   benchmark shows JSON in the profile.
-5. Benchmark pyjabber vs Prosody with 60 agents (open item of the SPADE 4 migration) and
-   recommend one for classes.
+### Phase 3 – Speed (measure first) ✅
+1. ✅ **Benchmark harness**: `benchmarks/bench_game.py` plays real games (embedded server,
+   `map_01`, 30 s) with 10/30/60 troops and prints CPU per process, `DATA` answered per
+   second, manager time per answer and troop round trip (avg/max, resends). The manager and
+   the troops log these counters at the end of every game.
+2. ✅ **Field of view in the manager**: distance and angle are checked before the raycast to
+   the walls. `look()` went from ~10 ms to ~0.1 ms per troop, same results (compared on
+   1463 sightings in 12 scenarios).
+3. ✅ **Packs without XMPP agents** (D3): `BDITroop.drop_pack`, `Manager.add_pack`,
+   `remove_expired_packs`; the flag stays an agent.
+4. ✅ **Path finding (JPS)**: the grid is read from Python lists instead of numpy, and the
+   straight scans are computed once per row/column and reused (they don't depend on the
+   goal). 115 ms → 1.8 ms per path on `map_01`, same paths (200 random pairs per map, plus a
+   unit test against the cell-by-cell scan). The troops of one process share the map and
+   its path finder instead of loading it once per troop.
+5. ✅ **Startup race found by the benchmark**: an `INIT` sent before the manager was online
+   was lost and the game never started. Troops repeat `INIT` (and their service
+   registrations) every 2 s until the manager sends the map.
+6. Not done, not needed now: lighter `DATA` / faster JSON (JSON is not in the profile; the
+   troops' remaining cost is slixmpp building XML). Benchmark pyjabber vs Prosody with 60
+   agents: not possible in this environment, still open.
+
+Results (30 s games on `map_01`, embedded server):
+
+| troops | | manager CPU | troops CPU | DATA/s | answer | round trip avg / max | resent |
+|---|---|---|---|---|---|---|---|
+| 10 | before | 62% | 41% | 187 | 1.755 ms | 9.1 / 718 ms | 0 |
+| 10 | after | 39% | 39% | 198 | 0.096 ms | 4.3 / 172 ms | 0 |
+| 30 | before | 75% | 59% | 120 | 5.144 ms | 215 / 2232 ms | 4 |
+| 30 | after | 85% | 86% | 562 | 0.170 ms | 21.9 / 312 ms | 2 |
+| 60 | before | 61% | 72% | 70 | 7.797 ms | 775 / 4002 ms | 9 |
+| 60 | after | 78% | 95% | 536 | 0.290 ms | 79.3 / 403 ms | 1 |
+
+"Before" is Phase 2. More CPU at 30/60 troops is the game running faster: the manager answers
+4–8× more `DATA` per second, so every troop sees the world 4–8× more often. At 60 troops the
+troops' process is now the limit (one CPU).
 
 ### Phase 4 – Diagnostics (opt-in, still about stability)
 - `pygomas manager/run --web [PORT]`: SPADE 4.3 process view + BDI inspector of the troops

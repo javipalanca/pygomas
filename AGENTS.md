@@ -47,6 +47,7 @@ pygomas/
   render/           renderlite.py (pygame-ce), textviewer.py (curses)
   maps/, assets/    game data shipped with the package
 docs/               Sphinx docs (usage.rst is the student manual) + migration_spade4.md
+benchmarks/         bench_game.py: real games with 10/30/60 troops, CPU and DATA latency
 tests/              pytest: unit tests + test_integration.py (real game, marker `integration`)
 pyproject.toml      single source of metadata, deps and version; uv.lock pins everything
 .github/workflows/  CI: ruff + pytest on 3.11–3.14 (+ win/mac) + integration game

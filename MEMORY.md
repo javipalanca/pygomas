@@ -5,9 +5,9 @@ replace stale entries instead of appending history (that belongs in `HISTORY.rst
 
 ## Current state (2026-12-11)
 - `develop` = 0.6.0 (unreleased, not on PyPI): SPADE 4.3 + spade_bdi 0.4, Python 3.11–3.14.
-- Improvement plan in `docs/improvement_plan.md`: Phases 1–2 done; D1 = (b), D2 = fix pyjabber +
+- Improvement plan in `docs/improvement_plan.md`: Phases 1–3 done; D1 = (b), D2 = fix pyjabber +
   temporary test filter, D3 = packs inside the manager (approved).
-- Tests: 79 unit (3.11–3.14) + 1 integration game (packs, free XMPP ports), all green.
+- Tests: 86 unit (3.11–3.14) + 1 integration game (packs, free XMPP ports), all green.
 
 ## Verified facts (don't re-investigate)
 - XMPP server domain must equal JID domain (`spade run --host localhost`); otherwise
@@ -27,6 +27,10 @@ replace stale entries instead of appending history (that belongs in `HISTORY.rst
 - Ctrl+C: `pygomas manager`/`run` stop in <1 s, exit 0, no traceback (checked by hand). Test it
   with SIGINT restored: background jobs of a non-interactive shell ignore SIGINT.
 - `DATA`: one request in flight per troop (thread `<local>#dataN`), resent after 1 s.
+- Messages to an agent that is not online yet are lost (no offline storage): troops resend
+  `INIT` + service registrations every 2 s (`JOIN_RETRY`) until the map arrives.
+- Speed: `benchmarks/bench_game.py` (numbers in the plan). At 60 troops the troops' process is
+  the limit; its top costs were slixmpp XML building and JPS (profile before the JPS change; re-profile).
 
 ## Known issues / tech debt
 - No automated test for Ctrl+C or for the barrier.
@@ -36,4 +40,4 @@ replace stale entries instead of appending history (that belongs in `HISTORY.rst
 
 ## Next steps
 1. Release pyjabber with the fix, require it, drop the integration-test filter.
-2. Phase 3 (speed): benchmark harness, field of view in the manager.
+2. Phase 4 (opt-in `--web` diagnostics) and Phase 5 (release 0.6.0), when asked.

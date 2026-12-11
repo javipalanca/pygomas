@@ -46,6 +46,8 @@ ESCAPE_RADIUS = 50
 INTERVAL_TO_MOVE = 0.05
 # Seconds without an answer to DATA before sending it again
 DATA_REPLY_TIMEOUT = 1.0
+# Seconds between INIT messages while the troop waits for the match to start
+JOIN_RETRY = 2.0
 
 ARG_TEAM = 0
 
@@ -58,6 +60,23 @@ CLASS_FIELDOPS = 4
 MV_OK = 0
 MV_CANNOT_GET_POSITION = 1
 MV_ALREADY_IN_DEST = 2
+
+
+# Troops started by one process read the same map: load it and build its path
+# finder once. Both are only read after loading, so sharing them is safe.
+_shared_maps = {}
+
+
+def load_shared_map(map_name, map_path=None):
+    """Return the (TerrainMap, JPSAlgorithm) of a map, loading it once per process."""
+    key = (map_name, map_path)
+    shared = _shared_maps.get(key)
+    if shared is None:
+        terrain = TerrainMap()
+        terrain.load_map(map_name, Config(map_path))
+        shared = (terrain, JPSAlgorithm(terrain.cost_terrain[:, :, 1]))
+        _shared_maps[key] = shared
+    return shared
 
 
 class BDITroop(AbstractAgent, BDIAgent):
@@ -136,6 +155,11 @@ class BDITroop(AbstractAgent, BDIAgent):
         self.data_seq = 0
         self.data_pending = None
         self.data_sent_at = 0.0
+        # Load figures: answers received, their total and worst round trip, requests resent
+        self.data_answers = 0
+        self.data_rtt_total = 0.0
+        self.data_rtt_max = 0.0
+        self.data_resent = 0
 
     def add_custom_actions(self, actions):
         @actions.add_function(".create_control_points", (tuple, float, int))
@@ -441,7 +465,8 @@ class BDITroop(AbstractAgent, BDIAgent):
         self.ammo = MAX_AMMO
 
         # Send a welcome message, and wait for the beginning of match
-        self.add_behaviour(self.CreateBasicTroopBehaviour())
+        self.join_behaviour = self.CreateBasicTroopBehaviour(period=JOIN_RETRY)
+        self.add_behaviour(self.join_behaviour)
 
         # Behaviour to get the objective of the game, to create the corresponding task
         t = Template()
@@ -474,7 +499,15 @@ class BDITroop(AbstractAgent, BDIAgent):
 
         await super().start(auto_register, **kwargs)
 
-    class CreateBasicTroopBehaviour(OneShotBehaviour):
+    class CreateBasicTroopBehaviour(PeriodicBehaviour):
+        """Register the services and send INIT to the manager until the match starts.
+
+        Messages to an agent that is not connected yet are lost, so a troop started
+        before the manager (or its service agent) would wait forever: it repeats both
+        every ``JOIN_RETRY`` seconds until the manager sends the map. Repeats are
+        ignored by the manager and the service agent.
+        """
+
         async def run(self):
             if self.agent.service_types is not None:
                 for service in self.agent.service_types:
@@ -546,14 +579,10 @@ class BDITroop(AbstractAgent, BDIAgent):
             content = parse_body(msg, Action.MAP)
             if content:
                 map_name = content[Action.MAP]
+                self.agent.join_behaviour.kill()
                 logger.info("[" + self.agent.name + "]: Beginning to fight")
-                self.agent.map = TerrainMap()
-                config = Config(self.agent.map_path)
-                self.agent.map.load_map(map_name, config)
-                # self.agent.path_finder = AAlgorithm(self.agent.map.terrain[:, :, 1])
-                # self.agent.path_finder = JPSAlgorithm(self.agent.map.terrain[:, :, 1])
-                self.agent.path_finder = JPSAlgorithm(
-                    self.agent.map.cost_terrain[:, :, 1]
+                self.agent.map, self.agent.path_finder = load_shared_map(
+                    map_name, self.agent.map_path
                 )
                 self.agent.movement = Mobile(self.agent.velocity_value)
                 self.agent.movement.set_size(
@@ -710,11 +739,10 @@ class BDITroop(AbstractAgent, BDIAgent):
             if not agent.movement or not agent.is_alive():
                 return
             now = time.monotonic()
-            if (
-                agent.data_pending is not None
-                and now - agent.data_sent_at < DATA_REPLY_TIMEOUT
-            ):
-                return
+            if agent.data_pending is not None:
+                if now - agent.data_sent_at < DATA_REPLY_TIMEOUT:
+                    return
+                agent.data_resent += 1
             agent.data_seq += 1
             thread = "{}#data{}".format(agent.jid.local, agent.data_seq)
             msg = Message(to=agent.manager, thread=thread)
@@ -752,6 +780,10 @@ class BDITroop(AbstractAgent, BDIAgent):
             if msg.thread is None or msg.thread != self.agent.data_pending:
                 return  # the late answer of a request that was already sent again
             self.agent.data_pending = None
+            rtt = time.monotonic() - self.agent.data_sent_at
+            self.agent.data_answers += 1
+            self.agent.data_rtt_total += rtt
+            self.agent.data_rtt_max = max(self.agent.data_rtt_max, rtt)
             info = parse_body(msg, Action.PACKS, Action.FOV)
             if info is not None:
                 self.agent.process_data_reply(info)

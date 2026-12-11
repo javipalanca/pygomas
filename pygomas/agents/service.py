@@ -30,7 +30,7 @@ class ServiceAgent(Agent):
 
         if jid not in self.services[name][team]:
             self.services[name][team].append(jid)
-        logger.info("Service {} of team {} registered for {}".format(name, team, jid))
+            logger.info("Service {} of team {} registered for {}".format(name, team, jid))
 
     def deregister_service(self, service_descriptor, jid):
         name = service_descriptor[Belief.NAME]

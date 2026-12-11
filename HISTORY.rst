@@ -49,8 +49,17 @@ New:
   XMPP server. ``BDITroop.drop_pack()`` does it; ``.cure``/``.reload`` are unchanged. Every
   pack has its own id in the renders (two packs could share one and one was not drawn).
 
+* Faster games with many troops: the manager checks distance and angle before the costly
+  raycast to the walls (field of view ~100× faster), path finding is ~60× faster with the same
+  paths, and the troops of one process share the map. With 60 troops the manager answers
+  ~8× more ``DATA`` per second and the troops' round trip drops from ~775 ms to ~80 ms.
+* ``benchmarks/bench_game.py`` plays games with 10/30/60 troops and reports CPU and
+  ``DATA`` latency; the manager and the troops log their load at the end of every game.
+
 Fixes:
 
+* Troops started before the manager was online waited forever: their ``INIT`` was lost.
+  They now repeat it (and their service registrations) every 2 s until the match starts.
 * A troop whose first ``DATA`` arrived before its ``INIT`` was processed waited for the answer
   for the rest of the game (it never reported its position again). ``DATA`` is sent again
   after 1 s without an answer, and late answers are dropped.

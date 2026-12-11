@@ -158,6 +158,9 @@ class Manager(AbstractAgent, Agent):
         )
         self.din_objects = dict()
         self._render_ids = itertools.count(2)  # 1 is the flag
+        # Load figures: DATA messages answered and seconds spent computing the answers
+        self.data_handled = 0
+        self.data_seconds = 0.0
         self.map = TerrainMap()
         self.game_finished = False
 
@@ -201,7 +204,8 @@ class Manager(AbstractAgent, Agent):
                             logger.warning("Ignoring INIT of {}: team {}".format(name, team))
                             continue
                         if name in self.agent.agents:
-                            logger.warning("Ignoring a repeated INIT of {}".format(name))
+                            # troops resend INIT until the match starts
+                            logger.debug("Ignoring a repeated INIT of {}".format(name))
                             continue
 
                         self.agent.agents[name] = MicroAgent()
@@ -391,10 +395,13 @@ class Manager(AbstractAgent, Agent):
                         self.agent.agents[id_agent].health = int(content[Belief.HEALTH])
                         self.agent.agents[id_agent].ammo = int(content[Belief.AMMO])
 
+                        started = time.perf_counter()
                         packs = await self.agent.check_objects_at_step(
                             id_agent, behaviour=self
                         )
                         fov_objects = self.agent.look(id_agent)
+                        self.agent.data_seconds += time.perf_counter() - started
+                        self.agent.data_handled += 1
                         content = {Action.PACKS: packs, Action.FOV: fov_objects}
                         # The reply keeps the thread of the request: the troop matches them.
                         reply = msg.make_reply()
@@ -771,102 +778,73 @@ class Manager(AbstractAgent, Agent):
 
     def get_objects_in_field_of_view(self, id_agent):
         objects_in_sight = list()
-        agent = None
-
-        # for k, a in self.agents.items():
-        #    if a.jid == id_agent:
-        #        agent = a
-        #        break
-        agent = self.agents[id_agent]
+        agent = self.agents.get(id_agent)
 
         if agent is None or agent.locate.heading.length() == 0:
             return objects_in_sight
-
-        dot_angle = float(agent.locate.angle)
 
         # am I watching agents?
         for a in self.agents.values():
             if a.jid == id_agent:
                 continue
-            if (
-                    a.health <= MIN_HEALTH
-            ):  # WARNING, we may be interested in seeing dead agents
+            if a.health <= MIN_HEALTH:  # WARNING, we may be interested in seeing dead agents
                 continue
-
-            v = Vector3D(v=a.locate.position)
-            v.sub(agent.locate.position)
-
-            distance = v.length()
-
-            # check distance
-            # get distance to the closest wall
-            distance_terrain = self.intersect_with_walls(
-                agent.locate.position, v
-            )  # a.locate.heading)
-
-            # check distance
-            if distance < agent.locate.view_radius and distance < distance_terrain:
-
-                # check angle
-                angle = agent.locate.heading.dot(v)
-                try:
-                    angle /= agent.locate.heading.length() * v.length()
-                except ZeroDivisionError:
-                    angle = 0
-
-                if angle >= 0:
-                    angle = min(1, angle)
-                    angle = math.acos(angle)
-                    if angle <= dot_angle:
-                        s = Sight()
-                        s.distance = distance
-                        s.m_id = a.jid
-                        s.position = a.locate.position
-                        s.team = a.team
-                        s.type = a.type
-                        s.angle = angle
-                        s.health = a.health
-                        objects_in_sight.append(s)
+            seen = self.sees(agent, a.locate.position)
+            if seen is not None:
+                s = Sight()
+                s.distance, s.angle = seen
+                s.m_id = a.jid
+                s.position = a.locate.position
+                s.team = a.team
+                s.type = a.type
+                s.health = a.health
+                objects_in_sight.append(s)
 
         # am I watching objects?
-        if len(self.din_objects) > 0:
-
-            for din_object in self.din_objects.values():
-
-                v = Vector3D(v=din_object.position)
-                v.sub(agent.locate.position)
-
-                distance = v.length()
-
-                # check distance
-                # get distance to the closest wall
-                distance_terrain = self.intersect_with_walls(
-                    agent.locate.position, v
-                )  # a.locate.heading)
-
-                if distance < agent.locate.view_radius and distance < distance_terrain:
-
-                    angle = agent.locate.heading.dot(v)
-                    try:
-                        angle /= agent.locate.heading.length() * v.length()
-                    except ZeroDivisionError:
-                        angle = 0
-
-                    if angle >= 0:
-                        angle = min(1, angle)
-                        angle = math.acos(angle)
-                        if angle <= dot_angle:
-                            s = Sight()
-                            s.distance = distance
-                            s.m_id = din_object.jid
-                            s.position = din_object.position
-                            s.team = din_object.team
-                            s.type = din_object.type
-                            s.angle = angle
-                            s.health = -1
-                            objects_in_sight.append(s)
+        for din_object in self.din_objects.values():
+            seen = self.sees(agent, din_object.position)
+            if seen is not None:
+                s = Sight()
+                s.distance, s.angle = seen
+                s.m_id = din_object.jid
+                s.position = din_object.position
+                s.team = din_object.team
+                s.type = din_object.type
+                s.health = -1
+                objects_in_sight.append(s)
 
         return objects_in_sight
+
+    def sees(self, agent, position):
+        """``(distance, angle)`` if ``agent`` sees ``position``, else None.
+
+        Visible: closer than the view radius, inside the view cone and with no wall in
+        between. The cheap checks go first, and the ray towards the walls stops once it has
+        gone past ``position`` (a farther wall does not hide it): the same results as
+        marching every ray to a wall, for a fraction of the cost.
+        """
+        locate = agent.locate
+        v = Vector3D(v=position)
+        v.sub(locate.position)
+        distance = v.length()
+        if distance >= locate.view_radius:
+            return None
+
+        angle = locate.heading.dot(v)
+        try:
+            angle /= locate.heading.length() * distance
+        except ZeroDivisionError:
+            angle = 0
+        if angle < 0:
+            return None
+        angle = math.acos(min(1, angle))
+        if angle > float(locate.angle):
+            return None
+
+        distance_terrain = self.intersect_with_walls(locate.position, v, distance=distance)
+        if distance_terrain is None or not distance < distance_terrain:
+            return None
+        return distance, angle
 
     def shoot(self, shooter_agent_id, victim_position):
         """
@@ -1089,6 +1067,15 @@ class Manager(AbstractAgent, Agent):
             time.time() - self.match_init if self.match_init else 0.0
         )
         logger.info("Match took {} seconds".format(self.game_statistic.match_duration))
+        if self.data_handled:
+            duration = self.game_statistic.match_duration or 1.0
+            logger.info(
+                "Manager load: {} DATA answered ({:.0f}/s), {:.3f} ms per answer".format(
+                    self.data_handled,
+                    self.data_handled / duration,
+                    1000 * self.data_seconds / self.data_handled,
+                )
+            )
 
         for agent in self.agents.values():
             if agent.team == TEAM_ALLIED:

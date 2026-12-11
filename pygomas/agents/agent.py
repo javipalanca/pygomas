@@ -28,6 +28,16 @@ class AbstractAgent(object, metaclass=ABCMeta):
                 self.register_service(service)
 
     async def die(self):
+        answers = getattr(self, "data_answers", 0)
+        if answers:
+            logger.info(
+                "[{}] DATA load: {} answers, round trip avg {:.1f} ms max {:.1f} ms, {} resent",
+                self.name,
+                answers,
+                1000 * self.data_rtt_total / answers,
+                1000 * self.data_rtt_max,
+                self.data_resent,
+            )
         await self.deregister_agent()
         self.alive = False
         await self.stop()

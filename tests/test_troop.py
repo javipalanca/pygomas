@@ -39,3 +39,23 @@ def test_escape_position_is_walkable_and_sets_destination():
         d = agent.movement.destination
         assert agent.check_static_position(d.x, d.z)
         assert abs(d.x - 128) <= 50 and abs(d.z - 128) <= 50
+
+
+async def test_troop_repeats_init_until_the_match_starts():
+    """An INIT sent before the manager is online is lost, so the troop repeats it."""
+    from pygomas.agents.bditroop import JOIN_RETRY
+    from pygomas.ontology import Performative
+
+    agent = troop(TEAM_ALLIED)
+    join = agent.CreateBasicTroopBehaviour(period=JOIN_RETRY)
+    join.set_agent(agent)
+    sent = []
+
+    async def send(msg):
+        sent.append(msg)
+
+    join.send = send
+    await join.run()
+    await join.run()
+    inits = [m for m in sent if m.get_metadata(str(Performative.PERFORMATIVE)) == str(Performative.INIT)]
+    assert len(inits) == 2 and all(str(m.to) == agent.manager for m in inits)

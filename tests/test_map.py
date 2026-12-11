@@ -1,3 +1,4 @@
+import numpy as np
 import pytest
 
 from pygomas.algorithms.jps import JPSAlgorithm
@@ -96,3 +97,66 @@ def test_path_to_itself():
     terrain = load("map_01")
     finder = JPSAlgorithm(terrain.cost_terrain[:, :, 1])
     assert finder.get_path((8, 8), (8, 8)) == [(8, 8)]
+
+
+class CellByCellJPS(JPSAlgorithm):
+    """The straight jumps as they were written before the precomputed scans."""
+
+    def jump(self, cx, cy, dx, dy, goal):
+        if dx != 0 and dy != 0:
+            return super().jump(cx, cy, dx, dy, goal)
+        nx, ny = cx + dx, cy + dy
+        if self.blocked(nx, ny, 0, 0):
+            return None
+        if (nx, ny) == goal:
+            return nx, ny
+        ox, oy = nx, ny
+        while True:
+            if dx != 0:
+                if (
+                    not self.blocked(ox, ny, dx, 1)
+                    and self.blocked(ox, ny, 0, 1)
+                    or not self.blocked(ox, ny, dx, -1)
+                    and self.blocked(ox, ny, 0, -1)
+                ):
+                    return ox, ny
+                ox += dx
+            else:
+                if (
+                    not self.blocked(nx, oy, 1, dy)
+                    and self.blocked(nx, oy, 1, 0)
+                    or not self.blocked(nx, oy, -1, dy)
+                    and self.blocked(nx, oy, -1, 0)
+                ):
+                    return nx, oy
+                oy += dy
+            if self.blocked(ox, oy, 0, 0):
+                return None
+            if (ox, oy) == goal:
+                return ox, oy
+
+
+@pytest.mark.parametrize("seed", range(5))
+def test_straight_jumps_match_cell_by_cell_scan(seed):
+    rng = np.random.default_rng(seed)
+    grid = (rng.random((24, 20)) > 0.3).astype(int)  # 0 is an obstacle
+    fast, reference = JPSAlgorithm(grid), CellByCellJPS(grid)
+    goals = [tuple(int(v) for v in rng.integers(0, 20, 2)) for _ in range(6)]
+    for x in range(-1, 25):
+        for y in range(-1, 21):
+            for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                for goal in goals:
+                    assert fast.jump(x, y, dx, dy, goal) == reference.jump(
+                        x, y, dx, dy, goal
+                    ), (x, y, dx, dy, goal)
+    for _ in range(30):
+        start, goal = (tuple(int(v) for v in rng.integers(0, 20, 2)) for _ in range(2))
+        assert fast.get_path(start, goal) == reference.get_path(start, goal)
+
+
+def test_troops_of_one_process_share_the_map():
+    from pygomas.agents.bditroop import load_shared_map
+
+    terrain, finder = load_shared_map("map_01")
+    assert load_shared_map("map_01") == (terrain, finder)
+    assert load_shared_map("map_arena")[0] is not terrain
