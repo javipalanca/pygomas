@@ -2,7 +2,8 @@
 
 30 troops per team (20 soldiers, 5 medics, 5 field ops), with the default ASL.
 
-From the root of the repository, in two terminals:
+From the root of the repository, in two terminals (in any order: `pygomas run` waits up to
+60 s for the manager, see `--wait`):
 
 ```bash
 uv run pygomas manager --embedded-xmpp-server -np 60 -m map_04 -t 300 --seed 7 \

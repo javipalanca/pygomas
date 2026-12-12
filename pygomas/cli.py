@@ -10,6 +10,8 @@ import string
 
 os.environ["PYGAME_HIDE_SUPPORT_PROMPT"] = "hide"
 import json
+import time
+import socket
 import sys
 from importlib import import_module
 
@@ -334,7 +336,14 @@ def manager(
     help='Seed of the troops\' random numbers (default: "seed" of the game file, or none). '
     "Every troop gets its own sequence.",
 )
-def run(game, map_path, xmpp_port, verbose, seed):
+@click.option(
+    "--wait",
+    default=60.0,
+    show_default=True,
+    type=float,
+    help="Seconds to wait for the XMPP server (the manager) to be up before giving up.",
+)
+def run(game, map_path, xmpp_port, verbose, seed, wait):
     """Run a JSON game file with the player's definition."""
 
     set_verbosity(verbose)
@@ -384,8 +393,31 @@ def run(game, map_path, xmpp_port, verbose, seed):
         )
         troops += new_troops
 
+    if not wait_for_server(host, port, wait):
+        raise click.ClickException(
+            f"nothing answers at {host}:{port} after {wait:g} s. Start the manager first "
+            f"(e.g. 'pygomas manager --embedded-xmpp-server -np {len(troops)}') and check that "
+            "it did not stop with an error."
+        )
     run_spade(run_agents(troops))
     return 0
+
+
+def wait_for_server(host, port, timeout):
+    """Wait until something listens at host:port (the XMPP server). False after timeout."""
+    deadline = time.monotonic() + max(0.0, timeout)
+    told = False
+    while True:
+        try:
+            with socket.create_connection((host, port), timeout=1):
+                return True
+        except OSError:
+            if time.monotonic() >= deadline:
+                return False
+            if not told:
+                click.echo(f"Waiting for the XMPP server at {host}:{port} (start the manager)...")
+                told = True
+            time.sleep(0.5)
 
 
 def create_troops(troop, host, manager_jid, service_jid, map_path, team, port=5222, seed=None):

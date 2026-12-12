@@ -498,6 +498,10 @@ Where:
 The ASL programs are checked before any troop connects: a missing file or a syntax error stops
 ``pygomas run`` with the file and the line of each problem.
 
+``pygomas run`` waits for the XMPP server (the manager, with ``--embedded-xmpp-server``)
+up to 60 seconds, so it does not matter which one you start first; change it with
+``--wait <seconds>``.
+
 3. Watch the match. The simplest way is the **web viewer**: open ``http://127.0.0.1:8002/`` in a
    browser while the manager runs (nothing else to install or launch). It shows the map, the
    troops with their health and ammunition, the shots, the view cones (optional) and a list of

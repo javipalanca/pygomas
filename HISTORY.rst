@@ -42,6 +42,8 @@ New:
 * Routes in the web viewer: the selected troop shows the path it is walking (live and in
   replays), and a switch shows the routes of all troops.
 * ``examples/60_troops``: a game with 60 troops.
+* ``pygomas run`` waits for the XMPP server (the manager) up to ``--wait`` seconds (60 by
+  default), so the troops can be started before the manager.
 * Replay files: ``pygomas manager --replay FILE`` records the match (gzip JSON lines: map,
   rules, seed, troops, every frame and the result), and ``pygomas replay FILE`` plays it in the
   web viewer (pause, speed, seek). ``pygomas replay --log`` still plays old dump files with

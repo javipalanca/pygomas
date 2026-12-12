@@ -57,3 +57,34 @@ def test_run_reports_asl_errors_with_their_line(tmp_path, monkeypatch):
     assert result.exit_code == 1
     assert "t.asl of s_0@localhost has errors" in result.output
     assert "line 1" in result.output
+
+
+def free_port():
+    import socket
+
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def test_wait_for_server():
+    import socket
+
+    port = free_port()
+    assert cli.wait_for_server("127.0.0.1", port, 0.6) is False
+    with socket.socket() as server:
+        server.bind(("127.0.0.1", port))
+        server.listen()
+        assert cli.wait_for_server("127.0.0.1", port, 5) is True
+
+
+def test_run_without_a_server_says_what_to_do(tmp_path, monkeypatch):
+    game = {"allied": [{"rank": "BDISoldier", "name": "s", "password": "x", "amount": 2}]}
+    (tmp_path / "g.json").write_text(json.dumps(game))
+    monkeypatch.chdir(tmp_path)
+    args = ["run", "-g", "g.json", "--xmpp-port", str(free_port()), "--wait", "0.5"]
+    result = CliRunner().invoke(cli.cli, args)
+    assert result.exit_code == 1
+    assert "Waiting for the XMPP server" in result.output
+    assert "Start the manager first" in result.output
+    assert "-np 2" in result.output
