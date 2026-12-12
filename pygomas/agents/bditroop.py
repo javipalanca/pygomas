@@ -17,6 +17,7 @@ from spade.message import Message
 from spade.template import Template
 from spade_bdi.bdi import BDIAgent
 
+from pygomas.agents.inspection import MindTracer, mind
 from pygomas.algorithms.jps import JPSAlgorithm
 from pygomas.behaviours import CyclicBehaviour, OneShotBehaviour, PeriodicBehaviour
 from pygomas.config import (  # noqa: F401  (CLASS_* re-exported: old imports)
@@ -129,6 +130,8 @@ class BDITroop(AbstractAgent, BDIAgent):
         self.fov_objects = []
         # Game time of the last perception
         self.game_time = 0.0
+        # The mind of the troop for the web viewer (traced only while somebody looks at it)
+        self.mind_tracer = MindTracer(self)
 
         # Current aimed enemy
         self.aimed_agent = None  # Sight
@@ -370,6 +373,7 @@ class BDITroop(AbstractAgent, BDIAgent):
             (Performative.OBJECTIVE, self.ObjectiveBehaviour()),
             (Performative.PERCEPTION, self.PerceptionBehaviour()),
             (Performative.GAME, self.GameFinishedBehaviour()),
+            (Performative.INSPECT, self.InspectBehaviour()),
         ):
             t = Template()
             t.set_metadata(str(Performative.PERFORMATIVE), str(performative))
@@ -467,6 +471,30 @@ class BDITroop(AbstractAgent, BDIAgent):
             perception = parse_body(msg, "body", "fov", "events")
             if perception is not None:
                 await self.agent.process_perception(perception)
+
+    class InspectBehaviour(CyclicBehaviour):
+        """Answer the manager with the BDI state of the troop (the web viewer shows it)."""
+
+        async def run(self):
+            msg = await self.receive(timeout=2)
+            tracer = self.agent.mind_tracer
+            if msg is None:
+                tracer.idle()
+                return
+            if not self.agent.from_manager(msg):
+                return
+            content = parse_body(msg)
+            if content is None:
+                return
+            try:
+                since = int(content.get("since", 0))
+            except (TypeError, ValueError):
+                since = 0
+            data = mind(self.agent, since=since, plans=bool(content.get("plans", True)))
+            reply = Message(to=str(msg.sender), thread=msg.thread)
+            reply.set_metadata(str(Performative.PERFORMATIVE), str(Performative.INSPECTION))
+            reply.body = json.dumps(data, separators=(",", ":"), default=str)
+            await self.send(reply)
 
     class GameFinishedBehaviour(CyclicBehaviour):
         async def run(self):

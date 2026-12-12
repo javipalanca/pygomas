@@ -10,6 +10,7 @@ import asyncio
 import json
 import os
 import time
+import uuid
 
 import spade
 from loguru import logger
@@ -121,6 +122,10 @@ class Manager(AbstractAgent, Agent):
         self.replay_path = replay_path
         self.replay = None
         self.web_viewer = web_viewer
+        if web_viewer is not None:
+            web_viewer.inspector = self.inspect_troop
+        self._inspections = {}  # thread -> (troop, future of its answer)
+        self._minds = {}  # troop -> its last answer (shown when it cannot answer anymore)
         self.results_file = results_file
         self._viewer_events = []  # events since the last recorded frame
         self.match_init = 0.0  # wall clock when the match started
@@ -173,6 +178,10 @@ class Manager(AbstractAgent, Agent):
         template = Template()
         template.set_metadata(str(Performative.PERFORMATIVE), str(Performative.COMMAND))
         self.add_behaviour(self.CommandBehaviour(), template)
+
+        template = Template()
+        template.set_metadata(str(Performative.PERFORMATIVE), str(Performative.INSPECTION))
+        self.add_behaviour(self.InspectionBehaviour(), template)
 
         await self.service_agent.start(auto_register=True)
         self.register_service(ServiceOnto.MANAGEMENT)
@@ -247,6 +256,56 @@ class Manager(AbstractAgent, Agent):
                 self.rules.match_time, self.rules.tick_rate
             )
         )
+
+    # ------------------------------------------------------------------ minds (web viewer)
+
+    class InspectionBehaviour(CyclicBehaviour):
+        async def run(self):
+            msg = await self.receive(timeout=LONG_RECEIVE_WAIT)
+            if msg is not None:
+                self.agent.handle_inspection(msg)
+
+    def handle_inspection(self, msg):
+        pending = self._inspections.get(msg.thread)
+        if pending is None:
+            return  # too late: nobody waits for it
+        troop, future = pending
+        if not sent_by(msg, troop) or future.done():
+            return
+        content = parse_body(msg, "troop")
+        if content is not None:
+            future.set_result(content)
+
+    async def inspect_troop(self, name, since=0, plans=True):
+        """The BDI state of a troop (local name), asked to the troop. Returns (status, data)."""
+        world = self.world
+        if world is None or not world.started:
+            return 409, {"error": "the match has not started"}
+        troop = next((t for t in world.troops.values() if t.local == name), None)
+        if troop is None:
+            return 404, {"error": "no troop called {}".format(name)}
+        last = self._minds.get(troop.name)
+        if not troop.alive or self.game_finished:
+            if last is None:
+                return 410, {"error": "{} is not playing".format(name)}
+            return 200, dict(last, stale=True, alive=troop.alive)
+        thread = uuid.uuid4().hex
+        future = asyncio.get_running_loop().create_future()
+        self._inspections[thread] = (troop.name, future)
+        try:
+            msg = Message(to=troop.name, thread=thread)
+            msg.set_metadata(str(Performative.PERFORMATIVE), str(Performative.INSPECT))
+            msg.body = json.dumps({"since": int(since), "plans": bool(plans)})
+            await self.send(msg)
+            data = await asyncio.wait_for(future, timeout=3.0)
+        except asyncio.TimeoutError:
+            if last is None:
+                return 504, {"error": "{} does not answer".format(name)}
+            return 200, dict(last, stale=True, alive=troop.alive)
+        finally:
+            self._inspections.pop(thread, None)
+        self._minds[troop.name] = dict(data, trace=[])
+        return 200, dict(data, alive=True)
 
     # ------------------------------------------------------------------ commands
 

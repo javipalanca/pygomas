@@ -35,6 +35,10 @@ New:
   kills and flag events, in any browser. Shots are drawn as tracers with muzzle flashes,
   impacts and damage numbers; a replay shows kills and flag events on its timeline. The
   pygame, text and Unity renders still work.
+* The mind of a troop in the web viewer: click a troop to see its beliefs, intentions (with
+  the ASL line), plans and the log of its reasoning, live. The manager asks the troop
+  (``inspect``/``inspection`` messages); the troop traces its reasoning only while someone
+  looks at it.
 * Replay files: ``pygomas manager --replay FILE`` records the match (gzip JSON lines: map,
   rules, seed, troops, every frame and the result), and ``pygomas replay FILE`` plays it in the
   web viewer (pause, speed, seek). ``pygomas replay --log`` still plays old dump files with

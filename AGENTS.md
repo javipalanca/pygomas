@@ -27,7 +27,9 @@ The server domain **must equal** the JID domain or messages are silently lost.
 Message protocol (v2, 0.7.0): metadata key `"performative"` selects the behaviour (see
 `ontology.Performative`). Troop → manager: `init` (repeated until the match starts),
 `command` (`{"cmd": goto|stop|look_at|turn|shoot|drop, ...}`). Manager → troop: `init` (map),
-`objective` (mode beliefs + first perception), `perception` (10/s: body, fov, events), `game`.
+`objective` (mode beliefs + first perception), `perception` (10/s: body, fov, events), `game`,
+`inspect` (the web viewer wants the troop's mind; the troop answers `inspection` on the same
+thread: `agents/inspection.py`, traced only while someone looks).
 The manager never trusts a troop's position/health/ammo: only the world changes them.
 Design and plan: `docs/architecture.md`.
 

@@ -35,6 +35,9 @@ replace stale entries instead of appending history (that belongs in `HISTORY.rst
 - Web viewer: frames every `perception_every` ticks (10/s), the page interpolates; a slow
   page drops frames (queue of 8), never slows the game. Checked with Playwright (live + replay).
 
+- Troop minds in the viewer: `/api/mind/<troop>` → manager → XMPP `inspect` → troop (~7 ms);
+  tracing on for 10 s after the last request; live only. Plan "uses" count only while traced.
+
 ## Known issues / tech debt
 - No automated test for Ctrl+C or for the barrier.
 - Same seed ≠ identical match: troops run at their own pace (XMPP timing).

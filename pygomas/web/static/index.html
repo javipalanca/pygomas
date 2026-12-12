@@ -45,6 +45,32 @@
   </section>
 
   <aside>
+    <section id="mind" class="mind hidden" aria-label="The mind of a troop">
+      <div class="mind-head">
+        <button id="mind-close" class="back" title="Back to the teams (Esc)">←</button>
+        <span id="mind-icon" class="icon big"></span>
+        <div class="who">
+          <div id="mind-name" class="mname">—</div>
+          <div id="mind-sub" class="msub">—</div>
+        </div>
+        <span id="mind-state" class="mstate">—</span>
+      </div>
+      <div class="mind-body">
+        <div class="vitals">
+          <div><span>Health</span><span class="bar h"><i id="mind-health"></i></span><b id="mind-health-n">0</b></div>
+          <div><span>Ammo</span><span class="bar a"><i id="mind-ammo"></i></span><b id="mind-ammo-n">0</b></div>
+        </div>
+        <div class="tabs" role="tablist">
+          <button data-tab="intentions" class="on">Intentions</button>
+          <button data-tab="beliefs">Beliefs</button>
+          <button data-tab="plans">Plans</button>
+          <button data-tab="trace">Reasoning</button>
+        </div>
+        <input id="mind-filter" class="filter hidden" type="search" placeholder="Filter beliefs…">
+        <div id="mind-content" class="mind-content"></div>
+      </div>
+    </section>
+    <div id="overview" class="overview">
     <div class="teams">
       <section class="team allied">
         <h2><span>Allied</span><span class="count" id="count-100">0/0</span></h2>
@@ -59,12 +85,14 @@
       <h2><span>Events</span></h2>
       <ol id="events"></ol>
     </section>
+    </div>
     <div class="toggles">
       <label class="switch"><input type="checkbox" id="show-names" checked><span>Names</span></label>
       <label class="switch"><input type="checkbox" id="show-bars" checked><span>Health</span></label>
       <label class="switch"><input type="checkbox" id="show-shots" checked><span>Shots</span></label>
       <label class="switch"><input type="checkbox" id="show-fov"><span>View cones</span></label>
     </div>
+    <div class="hint" id="hint">Click a troop to see its mind</div>
   </aside>
 </main>
 

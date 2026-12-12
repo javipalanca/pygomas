@@ -41,6 +41,8 @@ class Performative(StrEnum):
     GET = "get"
     INFORM = "inform"
     INIT = "init"
+    INSPECT = "inspect"
+    INSPECTION = "inspection"
     MOVE = "move"
     OBJECTIVE = "objective"
     PACK = "pack"

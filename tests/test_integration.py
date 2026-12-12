@@ -132,6 +132,19 @@ def test_full_game(tmp_path):
             "run", "-g", "game.json", "-v", "--xmpp-port", xmpp_port, cwd=tmp_path, log=logs["run"]
         )
 
+        # The web viewer shows the mind of a troop (asked to the troop through the manager)
+        mind = None
+        deadline = time.monotonic() + 60
+        while mind is None and time.monotonic() < deadline and run.poll() is None:
+            try:
+                url = f"http://127.0.0.1:{web_port}/api/mind/soldier_axis_0"
+                with urllib.request.urlopen(url, timeout=5) as r:
+                    mind = json.load(r)
+            except OSError:  # 409 before the match starts
+                time.sleep(0.2)
+        assert mind is not None and mind["troop"] == "soldier_axis_0"
+        assert mind["plans"] and isinstance(mind["beliefs"], list)
+
         assert run.wait(timeout=MATCH_TIME + 90) == 0
         assert manager.wait(timeout=30) == 0
         assert dump.wait(timeout=30) == 0  # the render server sent QUIT

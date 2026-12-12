@@ -22,6 +22,8 @@ const state = {
   seen: 0,            // frames whose events were processed
   feed: [], feedDirty: true, fx: [], lastHitBy: {}, hover: null,
   teamOf: {},         // troop name -> team
+  selected: null,     // the troop whose mind is shown
+  world: null,        // what is drawn now
 };
 const images = {};
 let background = null;
@@ -402,6 +404,16 @@ function drawTroop(a, C, anim, now, show) {
     ctx.beginPath(); ctx.arc(x, z, C * (0.95 + 0.12 * pulse), 0, 2 * Math.PI); ctx.stroke();
   }
 
+  if (state.selected === a.name) {
+    ctx.save();
+    ctx.setLineDash([C * 0.35, C * 0.25]);
+    ctx.lineDashOffset = -now * C * 1.5;
+    ctx.strokeStyle = GOLD;
+    ctx.lineWidth = Math.max(2, C * 0.16);
+    ctx.beginPath(); ctx.arc(x, z, C * 1.15, 0, 2 * Math.PI); ctx.stroke();
+    ctx.restore();
+  }
+
   // the soldier, turned to its heading
   const moving = a.velocity[0] || a.velocity[2];
   const img = image(`${CLASSES[a.type]?.[0] || "soldier"}_${team.key}${moving ? anim : 1}.png`);
@@ -579,6 +591,7 @@ function buildTeams(world) {
       li.innerHTML = `<span class="icon" style="background-image:url('/assets/${cls}_${TEAMS[team].key}1.png')"><b>${letter}</b></span>
         <span class="name">${escapeHtml(a.name)}</span>
         <span class="bars"><span class="bar h"><i></i></span><span class="bar a"><i></i></span></span>`;
+      li.onclick = () => selectTroop(a.name);
       li.onmouseenter = () => { state.hover = a.name; };
       li.onmouseleave = () => { state.hover = null; };
       ul.appendChild(li);
@@ -594,6 +607,7 @@ function updatePanel(world) {
     if (!li) continue;
     li.classList.toggle("dead", a.health <= 0);
     li.classList.toggle("carrier", !!a.carrying && a.health > 0);
+    li.classList.toggle("selected", state.selected === a.name);
     const [h, am] = li.querySelectorAll(".bar i");
     h.style.width = `${a.health}%`;
     h.style.background = healthColor(a.health);
@@ -677,6 +691,7 @@ function tick(nowMs) {
   state.lastWall = now;
   catchUp();
   const world = sample(state.time);
+  state.world = world;
   draw(world, now);
   $("loading").classList.add("hidden");
   $("clock").textContent = clock(world.t);
@@ -684,6 +699,7 @@ function tick(nowMs) {
     lastPanel = now;
     updatePanel(world);
     renderFeed();
+    updateVitals(world);
     if (state.mode === "replay") {
       $("seek").value = Math.round(1000 * state.time / (last.t || 1));
       $("seek-time").textContent = `${clock(state.time)} / ${clock(last.t)}`;
@@ -798,6 +814,7 @@ function startLive() {
 
 async function main() {
   window.addEventListener("resize", fit);
+  setupMind();
   const assets = preload();
   let mode;
   try {
@@ -810,6 +827,230 @@ async function main() {
   await assets;  // the map is drawn once its pictures are here
   if (mode === "replay") await startReplay(); else startLive();
   requestAnimationFrame(tick);
+}
+
+// ---------------------------------------------------------------- the mind of a troop
+// The manager asks the troop (XMPP) for its BDI state when the viewer asks /api/mind/<name>.
+// The troop traces its reasoning only while it is being looked at.
+
+const mind = { name: null, data: null, plans: null, trace: [], seq: 0, tab: "intentions",
+               timer: null, busy: false, lastPlans: 0, error: null, beliefs: new Set() };
+const TRACE_KEEP = 400;
+
+function setupMind() {
+  $("mind-close").onclick = () => selectTroop(null);
+  document.addEventListener("keydown", (e) => { if (e.code === "Escape") selectTroop(null); });
+  for (const b of document.querySelectorAll(".tabs button")) {
+    b.onclick = () => {
+      mind.tab = b.dataset.tab;
+      document.querySelectorAll(".tabs button").forEach((x) => x.classList.toggle("on", x === b));
+      $("mind-filter").classList.toggle("hidden", mind.tab !== "beliefs");
+      renderMind();
+    };
+  }
+  $("mind-filter").oninput = () => renderMind();
+  canvas.addEventListener("click", (e) => {
+    const t = troopAt(e);
+    if (t) selectTroop(t.name);
+  });
+  canvas.addEventListener("mousemove", (e) => canvas.classList.toggle("pointer", !!troopAt(e)));
+}
+
+function troopAt(e) {
+  if (!state.world) return null;
+  const r = canvas.getBoundingClientRect();
+  const x = (e.clientX - r.left) / scale, z = (e.clientY - r.top) / scale;
+  let best = null, bestD = cell() * 1.3;
+  for (const a of state.world.agents) {
+    const d = Math.hypot(a.position[0] - x, a.position[2] - z) - (a.health > 0 ? 0.5 : 0);
+    if (d < bestD) { best = a; bestD = d; }
+  }
+  return best;
+}
+
+function selectTroop(name) {
+  if (name === state.selected) name = null;
+  state.selected = name;
+  clearTimeout(mind.timer);
+  Object.assign(mind, { name, data: null, plans: null, trace: [], seq: 0, error: null, lastPlans: 0, beliefs: new Set() });
+  $("mind").classList.toggle("hidden", !name);
+  $("overview").classList.toggle("hidden", !!name);
+  $("hint").classList.toggle("hidden", !!name);
+  if (!name) return;
+  const team = TEAMS[state.teamOf[name]] || TEAMS[100];
+  const troop = (state.header.troops || []).find((t) => t.name === name) || {};
+  const [cls, letter] = CLASSES[troop.type] || CLASSES[0];
+  $("mind").className = `mind ${team.key}`;
+  $("mind-icon").style.backgroundImage = `url('/assets/${cls}_${team.key}1.png')`;
+  $("mind-icon").innerHTML = `<b>${letter}</b>`;
+  $("mind-name").textContent = name;
+  $("mind-sub").textContent = `${team.name} · ${cls === "fieldops" ? "field ops" : cls}`;
+  if (state.world) updateVitals(state.world);
+  renderMind();
+  if (state.mode === "live") pollMind();
+}
+
+function updateVitals(world) {
+  if (!mind.name) return;
+  const a = world.agents.find((x) => x.name === mind.name);
+  if (!a) return;
+  $("mind-health").style.width = `${a.health}%`;
+  $("mind-health").style.background = healthColor(a.health);
+  $("mind-health-n").textContent = a.health;
+  $("mind-ammo").style.width = `${a.ammo}%`;
+  $("mind-ammo-n").textContent = a.ammo;
+  const st = $("mind-state");
+  if (a.health <= 0) { st.textContent = "dead"; st.className = "mstate dead"; }
+  else if (state.mode !== "live") { st.textContent = "replay"; st.className = "mstate"; }
+  else if (mind.data && mind.data.enabled) { st.textContent = "thinking"; st.className = "mstate thinking"; }
+  else { st.textContent = mind.error ? "no answer" : "…"; st.className = "mstate"; }
+}
+
+async function pollMind() {
+  const name = mind.name;
+  if (!name || mind.busy) return;
+  mind.busy = true;
+  const wantPlans = !mind.plans || performance.now() - mind.lastPlans > 3000;
+  try {
+    const r = await fetch(`/api/mind/${encodeURIComponent(name)}?since=${mind.seq}&plans=${wantPlans ? 1 : 0}`);
+    const data = await r.json();
+    if (name !== mind.name) return;  // another troop was chosen meanwhile
+    if (!r.ok) {
+      mind.error = data.error || `error ${r.status}`;
+    } else {
+      mind.error = null;
+      if (data.seq < mind.seq) mind.trace = [];  // the troop started again
+      const fresh = data.trace || [];
+      for (const e of fresh) e.fresh = true;
+      mind.trace.push(...fresh);
+      if (mind.trace.length > TRACE_KEEP) mind.trace.splice(0, mind.trace.length - TRACE_KEEP);
+      mind.seq = data.seq;
+      if (data.plans) { mind.plans = data.plans; mind.lastPlans = performance.now(); }
+      mind.data = data;
+    }
+  } catch (err) {
+    mind.error = "the viewer server does not answer";
+  } finally {
+    mind.busy = false;
+  }
+  renderMind();
+  if (state.world) updateVitals(state.world);
+  const stop = mind.data && (mind.data.stale || mind.data.alive === false);
+  if (mind.name === name && !stop) mind.timer = setTimeout(pollMind, 500);
+}
+
+function tabCounts() {
+  const d = mind.data;
+  const counts = {
+    intentions: d ? d.intentions.length : 0,
+    beliefs: d ? d.beliefs.length : 0,
+    plans: mind.plans ? mind.plans.length : 0,
+    trace: mind.trace.length,
+  };
+  for (const b of document.querySelectorAll(".tabs button")) {
+    const label = { intentions: "Intentions", beliefs: "Beliefs", plans: "Plans", trace: "Reasoning" }[b.dataset.tab];
+    b.innerHTML = `${label}<span class="n">${counts[b.dataset.tab] || ""}</span>`;
+  }
+}
+
+function renderMind() {
+  const box = $("mind-content");
+  tabCounts();
+  if (state.mode !== "live") {
+    box.innerHTML = `<div class="note">The reasoning of a troop is shown during live matches: the replay keeps what happened on the battlefield, not what the troops thought.</div>`;
+    return;
+  }
+  if (!mind.data) {
+    box.innerHTML = `<div class="note">${mind.error ? escapeHtml(mind.error) : "Asking the troop…"}</div>`;
+    return;
+  }
+  const note = mind.data.stale
+    ? `<div class="note">${mind.data.alive === false ? "This troop is dead: this is the last thing it thought." : "The troop does not answer: this is the last thing it told."}</div>`
+    : "";
+  const html = { intentions: intentionsHtml, beliefs: beliefsHtml, plans: plansHtml, trace: traceHtml }[mind.tab]();
+  const keep = box.scrollTop;
+  box.innerHTML = note + html;
+  box.scrollTop = mind.tab === "trace" ? 0 : keep;
+  for (const e of mind.trace) e.fresh = false;
+}
+
+function intentionsHtml() {
+  const stacks = mind.data.intentions || [];
+  if (!stacks.length) {
+    const recent = mind.trace.filter((e) => e.kind === "plan.selected").slice(-6).reverse();
+    const last = recent.length
+      ? `<h2 style="margin-top:6px"><span>Latest decisions</span></h2><ol class="trace">${recent.map((e) => {
+          const [cls, icon, text] = traceLine(e);
+          return `<li class="${cls}"><span class="t">${clock(e.t)}</span><span class="k">${icon}</span><span class="x">${text}</span></li>`;
+        }).join("")}</ol>`
+      : "";
+    return `<div class="note">Nothing running right now: plans run in a moment, and the troop waits for the next event (a perception, a message, a goal).</div>${last}`;
+  }
+  return stacks.map((stack) => `<div class="stack">${[...stack.frames].reverse().map((f) => {
+    const plan = f.plan ? `plan #${f.plan.id ?? "?"}${f.plan.label ? " " + escapeHtml(f.plan.label) : ""}` : "";
+    const where = f.line ? `${escapeHtml(mind.data.asl)}:${f.line}` : "";
+    const wait = f.waiting ? `<div class="wait">⏳ waiting${f.waiting.event ? " for " + escapeHtml(f.waiting.event) : ""}${f.waiting.seconds ? ` (${f.waiting.seconds.toFixed(1)} s)` : ""}</div>` : "";
+    return `<div class="frame"><div class="goal mono">${escapeHtml(tidy(f.event || f.goal || "?"))}</div>
+      <div class="meta">${[plan, where].filter(Boolean).join(" · ")}</div>
+      ${f.code ? `<code>${escapeHtml(tidy(f.code))}</code>` : ""}${wait}</div>`;
+  }).join("")}</div>`).join("");
+}
+
+function beliefsHtml() {
+  const filter = $("mind-filter").value.trim().toLowerCase();
+  const list = (mind.data.beliefs || []).filter((b) => !filter || b.text.toLowerCase().includes(filter));
+  const seen = mind.beliefs, now = new Set(list.map((b) => b.text));
+  const out = list.map((b) => {
+    const src = b.source === "percept" ? "percept" : b.source === "self" ? "self" : "other";
+    const label = src === "other" ? short(b.source) : src;
+    const fresh = seen.size && !seen.has(b.text) ? " fresh" : "";
+    return `<li class="${fresh}"><span class="mono">${escapeHtml(b.text)}</span><span class="src ${src}" title="source: ${escapeHtml(b.source)}">${escapeHtml(label)}</span></li>`;
+  }).join("");
+  mind.beliefs = now;
+  return list.length ? `<ul class="beliefs">${out}</ul>` : `<div class="note">No beliefs${filter ? " match" : ""}.</div>`;
+}
+
+function plansHtml() {
+  if (!mind.plans) return `<div class="note">Asking the troop…</div>`;
+  const active = new Set((mind.data.intentions || []).flatMap((s) => s.frames.map((f) => f.plan?.id)));
+  const open = new Set([...document.querySelectorAll("details.plan[open]")].map((d) => d.dataset.id));
+  return mind.plans.map((p) => `<details class="plan${active.has(p.id) ? " active" : ""}" data-id="${p.id}"${open.has(String(p.id)) ? " open" : ""}>
+      <summary><span class="mono">${escapeHtml(p.event)}${p.context && p.context !== "true" ? ` : ${escapeHtml(p.context)}` : ""}</span>
+      ${p.uses ? `<span class="uses hot" title="times chosen since you are watching this troop">×${p.uses}</span>` : ""}</summary>
+      ${p.source ? `<pre>${escapeHtml(p.source)}</pre>` : ""}</details>`).join("");
+}
+
+function traceHtml() {
+  if (!mind.trace.length) {
+    return `<div class="note">Nothing yet. The troop records its reasoning while you look at it: plans it chooses, goals, actions and the beliefs its program adds or removes.</div>`;
+  }
+  const items = [...mind.trace].reverse().map((e) => {
+    const [cls, icon, text] = traceLine(e);
+    return `<li class="${cls}${e.fresh ? " new" : ""}"><span class="t">${clock(e.t)}</span><span class="k">${icon}</span><span class="x">${text}</span></li>`;
+  });
+  return `<ol class="trace">${items.join("")}</ol>`;
+}
+
+// Unbound variables of the runtime (_X_1bd_7f9a77270460) read better as "_"
+const tidy = (text) => String(text ?? "").replace(/_X_[0-9a-f]+_[0-9a-f]+/g, "_");
+
+function traceLine(e) {
+  const m = (text) => `<span class="mono">${escapeHtml(tidy(text))}</span>`;
+  const at = e.line ? ` <span class="t">${escapeHtml(mind.data?.asl || "")}:${e.line}</span>` : "";
+  switch (e.kind) {
+    case "plan.selected":
+      return ["plan", "▶", `${m(e.event)} → plan #${e.plan?.id ?? "?"}${e.context && e.context !== "true" ? ` <span class="t">when ${escapeHtml(e.context)}</span>` : ""}`];
+    case "goal": return ["goal", "◎", `goal ${m(e.event)}${at}`];
+    case "goal.failed": return ["fail", "✖", `${m(e.event)} failed: ${escapeHtml(e.error)}${at}`];
+    case "intention.finished": return ["done", "✓", `finished ${m(e.event)}`];
+    case "intention.failed": return ["fail", "✖", `${m(e.event)} failed: ${escapeHtml(e.error)}${at}`];
+    case "action":
+      if (e.action === ".print") return ["action", "💬", m(e.text)];
+      return ["action", "⚙", `${m(`${e.action}(${(e.args || []).join(", ")})`)}${at}`];
+    case "belief.added": return ["belief", "+", `${m(e.belief)}${at}`];
+    case "belief.removed": return ["belief", "−", `${m(e.belief)}${at}`];
+    default: return ["", "·", m(e.kind)];
+  }
 }
 
 main();

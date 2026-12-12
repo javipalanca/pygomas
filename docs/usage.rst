@@ -503,6 +503,15 @@ The ASL programs are checked before any troop connects: a missing file or a synt
    troops with their health and ammunition, the shots, the view cones (optional) and a list of
    what happens (kills, the flag...). Any number of browsers can watch the same match.
 
+   **The mind of a troop.** Click a troop (on the map or in the list) to see, next to the
+   battlefield, what it thinks: its beliefs (and where each one comes from: a perception,
+   its own program or another agent), its current intentions with the ASL line they run,
+   its plans, and a log of its reasoning (the plans it chooses and why, the goals, the
+   actions with their ASL line, the beliefs its program adds or removes, and its
+   ``.print``). The troop records its reasoning only while somebody looks at it, so the
+   game does not slow down. This works in live matches only (a replay records the
+   battlefield, not the minds). Press Esc or ← to go back to the teams.
+
    To watch a recorded match (``pygomas manager --replay match.replay.gz``):
 
    ::

@@ -41,6 +41,8 @@ class WebViewer:
         self.last_frame = None
         self.result = None
         self.replay_path = None
+        # async (name, since, plans) -> (status, data): the mind of a troop (set by the manager)
+        self.inspector = None
         self._clients = set()
         self._runner = None
         self.app = web.Application()
@@ -49,6 +51,7 @@ class WebViewer:
                 web.get("/", self._index),
                 web.get("/api/mode", self._mode),
                 web.get("/api/replay", self._replay),
+                web.get("/api/mind/{name}", self._mind),
                 web.get("/ws", self._websocket),
                 web.static("/static", STATIC),
                 web.static("/assets", ASSETS),
@@ -136,6 +139,19 @@ class WebViewer:
         response = web.Response(text=text, content_type="application/x-ndjson")
         response.enable_compression()
         return response
+
+    async def _mind(self, request):
+        if self.inspector is None:
+            return web.json_response(
+                {"error": "the reasoning of the troops is only shown in live matches"}, status=404
+            )
+        try:
+            since = int(request.query.get("since", 0))
+        except ValueError:
+            since = 0
+        plans = request.query.get("plans", "1") != "0"
+        status, data = await self.inspector(request.match_info["name"], since, plans)
+        return web.json_response(data, status=status, dumps=_dumps)
 
     async def _websocket(self, request):
         ws = web.WebSocketResponse(heartbeat=20)
