@@ -281,7 +281,7 @@ async def test_a_busy_troop_handles_the_newest_perception_with_every_event(troop
     behaviour = BDITroop.PerceptionBehaviour()
     behaviour.set_agent(troop)
 
-    async def receive(timeout=None):
+    async def receive(timeout=None):  # noqa: ASYNC109 (the signature of behaviour.receive)
         return Msg(queue.pop(0)) if queue else None
 
     behaviour.receive = receive
