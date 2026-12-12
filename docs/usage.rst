@@ -502,6 +502,11 @@ The ASL programs are checked before any troop connects: a missing file or a synt
 up to 60 seconds, so it does not matter which one you start first; change it with
 ``--wait <seconds>``.
 
+Big games (more than ~100 troops): ``pygomas run --processes N`` splits the troops among N
+processes (one CPU each), and fewer perceptions per second (``--rules`` with
+``{"perception_every": 4}``: 5 per second instead of 10) halve the work of the manager and
+of its XMPP server.
+
 3. Watch the match. The simplest way is the **web viewer**: open ``http://127.0.0.1:8002/`` in a
    browser while the manager runs (nothing else to install or launch). It shows the map, the
    troops with their health and ammunition, the shots, the view cones (optional) and a list of

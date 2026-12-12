@@ -88,3 +88,33 @@ def test_run_without_a_server_says_what_to_do(tmp_path, monkeypatch):
     assert "Waiting for the XMPP server" in result.output
     assert "Start the manager first" in result.output
     assert "-np 2" in result.output
+
+
+def test_split_game_keeps_every_troop_once_with_its_name():
+    config = {
+        "host": "localhost",
+        "axis": [{"rank": "BDISoldier", "name": "s_ax", "password": "x", "amount": 70},
+                 {"rank": "BDIMedic", "name": "m_ax", "password": "x", "amount": 15}],
+        "allied": [{"rank": "BDISoldier", "name": "s_al", "password": "x", "amount": 70},
+                   {"rank": "BDIFieldOp", "password": "x", "amount": 45}],
+    }  # fmt: skip
+
+    def names(cfg):
+        out = []
+        for team in ("axis", "allied"):
+            for e in cfg[team]:
+                first = e.get("first", 0)
+                out += [(team, e["rank"], f"{e['name']}_{i}") for i in range(first, first + e.get("amount", 1))]
+        return out
+
+    parts = cli.split_game(config, 3)
+    assert len(parts) == 3
+    sizes = [len(names(p)) for p in parts]
+    assert sizes == [67, 67, 66]
+    everyone = [n for p in parts for n in names(p)]
+    assert len(everyone) == len(set(everyone)) == 200
+    fieldops = {n for team, rank, n in everyone if rank == "BDIFieldOp"}
+    assert len({n.rsplit("_", 1)[0] for n in fieldops}) == 1  # one random name for the entry
+    assert {n for _, _, n in everyone if n.startswith("s_ax")} == {f"s_ax_{i}" for i in range(70)}
+    assert all(p["host"] == "localhost" for p in parts)
+    assert len(cli.split_game(config, 500)) == 200  # no empty processes

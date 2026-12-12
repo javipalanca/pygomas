@@ -407,3 +407,42 @@ def test_rules_from_a_game_file():
     assert Rules.from_dict(rules.as_dict()) == rules
     with pytest.raises(ValueError):
         Rules.from_dict({"sped": 5})
+
+
+@pytest.mark.parametrize("name", ["map_01", "map_04", "map_arena", "map_12"])
+def test_the_fast_sight_check_changes_nothing(name, monkeypatch):
+    import random as _random
+
+    w = started(name=name, view_radius=80.0, view_angle=3.2)
+    a = w.troops["a@localhost"]
+    rng = _random.Random(3)
+    cells = [(x, z) for x in range(w.size_x) for z in range(w.size_z) if w.walkable[x][z]]
+    pairs = []
+    for _ in range(3000):
+        (ax, az), (bx, bz) = rng.choice(cells), rng.choice(cells)
+        pairs.append((ax + rng.random(), az + rng.random(), bx + rng.random(), bz + rng.random()))
+    fast_hits = 0
+
+    def check(x0, z0, x1, z1):
+        a.position = Vector3D(x=x0, y=0, z=z0)
+        a.heading = Vector3D(x=x1 - x0 or 1, y=0, z=z1 - z0)
+        return w.sees(a, Vector3D(x=x1, y=0, z=z1))
+
+    fast = []
+    for p in pairs:
+        fast.append(check(*p))
+        fast_hits += w._no_wall_between(Vector3D(x=p[0], y=0, z=p[1]), Vector3D(x=p[2], y=0, z=p[3]))
+    monkeypatch.setattr(w, "_no_wall_between", lambda a, b: False)
+    slow = [check(*p) for p in pairs]
+    assert fast == slow
+    assert fast_hits > 0  # the fast path was used
+
+
+def test_the_line_of_sight_goes_towards_the_target():
+    # pygomas 0.6 sent the ray with a wrong slope: here it met the wall at (248, 64), which
+    # is not between the two points
+    w = started(name="map_01")
+    origin, target = Vector3D(x=201.27, y=0, z=33.21), Vector3D(x=243.44, y=0, z=69.59)
+    v = Vector3D(v=target)
+    v.sub(origin)
+    assert w.intersect_with_walls(origin, v, distance=v.length()) > v.length()

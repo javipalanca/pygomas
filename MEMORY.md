@@ -39,7 +39,9 @@ replace stale entries instead of appending history (that belongs in `HISTORY.rst
   tracing on for 10 s after the last request; live only. Plan "uses" count only while traced.
 
 ## Known issues / tech debt
-- No automated test for Ctrl+C or for the barrier.
+- No automated test for Ctrl+C.
+- `pygomas run` does NOT use SPADE's start barrier: in SPADE 4.3.0 it is O(N^2) presences
+  (with a name made of every JID); 200 troops time out. Fixed on SPADE's branch, not released.
 - Same seed ≠ identical match: troops run at their own pace (XMPP timing).
 - A troop's class comes from its INIT (`eclass`); a tournament should check it against the
   game file.

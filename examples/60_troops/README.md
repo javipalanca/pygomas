@@ -26,3 +26,16 @@ Or measure it without a browser (CPU, tick cost, pace):
 ```bash
 uv run python benchmarks/bench_game.py --troops 60 --time 120 --map map_04 --keep
 ```
+
+## More troops
+
+Change the amounts of `game.json` (and `-np` of the manager). With 200 troops:
+
+```bash
+echo '{"perception_every": 4}' > big.json
+uv run pygomas manager --embedded-xmpp-server -np 200 -m map_04 -t 300 --rules big.json
+uv run pygomas run -g game.json --processes 2
+```
+
+On a 4-core machine such a match runs at about 70 % of real time: the embedded XMPP
+server (pyjabber) is the limit.

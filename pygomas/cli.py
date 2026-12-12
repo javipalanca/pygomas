@@ -343,7 +343,16 @@ def manager(
     type=float,
     help="Seconds to wait for the XMPP server (the manager) to be up before giving up.",
 )
-def run(game, map_path, xmpp_port, verbose, seed, wait):
+@click.option(
+    "-p",
+    "--processes",
+    default=1,
+    show_default=True,
+    type=click.IntRange(min=1),
+    help="Split the troops among this many processes (one CPU each). A process runs about "
+    "100 troops at full speed.",
+)
+def run(game, map_path, xmpp_port, verbose, seed, wait, processes):
     """Run a JSON game file with the player's definition."""
 
     set_verbosity(verbose)
@@ -376,6 +385,12 @@ def run(game, map_path, xmpp_port, verbose, seed, wait):
         seed = int(config["seed"])
     if seed is not None:
         random.seed(seed)  # for Python code of the players that uses the random module
+    if processes > 1:
+        if not wait_for_server(host, port, wait):
+            raise click.ClickException(
+                f"nothing answers at {host}:{port} after {wait:g} s. Start the manager first."
+            )
+        sys.exit(run_in_processes(config, processes, map_path, port, verbose, seed))
     manager_jid = "{}@{}".format(config["manager"], host)
     service_jid = "{}@{}".format(config["service"], host)
 
@@ -420,6 +435,63 @@ def wait_for_server(host, port, timeout):
             time.sleep(0.5)
 
 
+def split_game(config, processes):
+    """Split the troops of a game file into ``processes`` game files of about the same size.
+
+    The troops keep their names: a part of an entry gets ``"first"`` (the number of its
+    first troop) and its ``"amount"``.
+    """
+    troops = []
+    for team in ("axis", "allied"):
+        for entry in config[team]:
+            entry = dict(entry)
+            if "name" not in entry:
+                entry["name"] = "".join(random.choice(string.ascii_lowercase) for _ in range(10))
+            first = int(entry.get("first", 0))
+            for i in range(int(entry.get("amount", 1))):
+                troops.append((team, entry, first + i))
+    total = len(troops)
+    parts = [dict(config, axis=[], allied=[]) for _ in range(min(processes, max(total, 1)))]
+    for k, (team, entry, i) in enumerate(troops):
+        part = parts[k * len(parts) // total]
+        last = part[team][-1] if part[team] else None
+        if last is not None and last["name"] == entry["name"] and last["first"] + last["amount"] == i:
+            last["amount"] += 1
+        else:
+            part[team].append(dict(entry, first=i, amount=1))
+    return parts
+
+
+def run_in_processes(config, processes, map_path, port, verbose, seed):
+    """Run the troops of a game in several ``pygomas run`` processes; the worst exit code."""
+    import subprocess
+    import tempfile
+
+    with tempfile.TemporaryDirectory(prefix="pygomas-run-") as tmp:
+        children = []
+        for n, part in enumerate(split_game(config, processes)):
+            path = os.path.join(tmp, f"part{n}.json")
+            with open(path, "w") as f:
+                json.dump(part, f)
+            args = [sys.executable, "-m", "pygomas.cli", "run", "-g", path, "--xmpp-port", str(port)]
+            if map_path:
+                args += ["--map-path", map_path]
+            if seed is not None:
+                args += ["--seed", str(seed)]
+            if verbose:
+                args.append("-" + "v" * verbose)
+            count = sum(e["amount"] for team in ("axis", "allied") for e in part[team])
+            click.echo(f"Process {n + 1}: {count} troops")
+            children.append(subprocess.Popen(args))
+        codes = []
+        try:
+            for child in children:
+                codes.append(child.wait())
+        except KeyboardInterrupt:  # the children got the Ctrl+C too
+            codes = [child.wait() for child in children]
+        return max(codes, default=0)
+
+
 def create_troops(troop, host, manager_jid, service_jid, map_path, team, port=5222, seed=None):
     this_dir, _ = os.path.split(__file__)
     asl_path = f"{this_dir}{os.sep}ASL{os.sep}"
@@ -438,9 +510,10 @@ def create_troops(troop, host, manager_jid, service_jid, map_path, team, port=52
     )
 
     amount = troop["amount"] if "amount" in troop else 1
+    first = int(troop.get("first", 0))  # the number of the first troop (see split_game)
     new_troops = list()
     _class = load_class(troop["rank"])
-    for i in range(amount):
+    for i in range(first, first + amount):
         jid = "{}_{}@{}".format(name, i, host)
         try:
             agent_asl = troop["asl"] if "asl" in troop else asl[troop["rank"]]
@@ -675,11 +748,23 @@ def run_spade(main, **kwargs):
         raise click.ClickException(str(e)) from None
 
 
+# Seconds a troop may take to connect once SPADE lets it try (SPADE lets 100 at a time):
+# a busy server takes longer than SPADE's default 10 s to log in hundreds of troops.
+CONNECT_TIMEOUT = 60
+
+
 async def run_agents(troops):
-    # The troops begin together (SPADE 4.3 barrier): their behaviours and BDI reasoning
-    # start once every troop of this process is connected, so none talks to (or is
-    # counted by the manager before) a troop that does not exist yet.
-    await spade.start_agents(troops, barrier=True)
+    # No SPADE barrier: the troops talk only to the manager, and the manager starts the
+    # match once every troop has joined. (SPADE 4.3's barrier sends a presence between
+    # every pair of agents, which with a few hundred troops blocks the process for longer
+    # than the connection timeout.)
+    started = await asyncio.gather(
+        *(t.start(timeout=CONNECT_TIMEOUT) for t in troops), return_exceptions=True
+    )
+    errors = [r for r in started if isinstance(r, BaseException)]
+    if errors:
+        await asyncio.gather(*(t.stop() for t in troops if t.is_alive()))
+        raise errors[0]
     # spade.run() stops every agent as soon as this coroutine returns.
     await spade.wait_until_finished(troops)
 

@@ -42,6 +42,19 @@ New:
 * Routes in the web viewer: the selected troop shows the path it is walking (live and in
   replays), and a switch shows the routes of all troops.
 * ``examples/60_troops``: a game with 60 troops.
+* Big games are faster: the field of view travels as compact lists with rounded numbers
+  (perceptions are several times smaller), slixmpp escapes the text of messages with
+  ``str.replace`` instead of character by character (``pygomas.xmpp_speedups``), and the
+  manager skips walking the line of sight when there is no wall near it. With 200 troops a
+  60 s match took 182 s; now about 110 s (half the perceptions, ``"perception_every": 4``:
+  84 s).
+* Fixed: the line of sight (and the check of shots against walls) walked a ray with a wrong
+  slope (since 0.6): troops could see or shoot through some walls, or be stopped by walls
+  that were not between them.
+* ``pygomas run --processes N`` splits the troops among N processes.
+* ``pygomas run`` starts hundreds of troops: it no longer uses SPADE 4.3's start barrier
+  (which sends a presence between every pair of agents and, with 200 troops, blocked the
+  process until the connections timed out), and each troop has 60 s to connect.
 * ``pygomas run`` waits for the XMPP server (the manager) up to ``--wait`` seconds (60 by
   default), so the troops can be started before the manager.
 * Replay files: ``pygomas manager --replay FILE`` records the match (gzip JSON lines: map,
@@ -98,8 +111,6 @@ New:
   action) no longer stops the troop's BDI reasoning for the rest of the game: the failed
   intention is dropped and the agent goes on.
 * ``pygomas manager --stats-file PATH`` chooses where the statistics are written.
-* The troops of ``pygomas run`` start together (SPADE 4.3 barrier): their behaviours and
-  reasoning begin once all of them are connected.
 * Idle troops no longer use CPU while they wait (spade-bdi 0.4), and they don't publish
   their reasoning as events unless they are created with ``trace=True``.
 * ``BDITroop.perceive(name, values)`` sets a perception with several values.

@@ -29,7 +29,7 @@ from . import __version__
 from .config import Config, TEAM_ALLIED, TEAM_AXIS
 from .map import TerrainMap
 from .ontology import Action, Belief, Performative, Service as ServiceOnto
-from .protocol import bare, parse_body, sent_by
+from .protocol import bare, parse_body, sent_by, wire_perception
 from .server import DEFAULT_HOST as DEFAULT_RENDER_HOST, Msg, Server, TCP
 
 ARG_PLAYERS: int = 0
@@ -245,7 +245,7 @@ class Manager(AbstractAgent, Agent):
             msg.body = json.dumps(
                 {
                     "beliefs": world.mode.initial_beliefs(world, troop),
-                    "perception": world.perception(troop.name),
+                    "perception": wire_perception(world.perception(troop.name)),
                 }
             )
             await behaviour.send(msg)
@@ -374,7 +374,8 @@ class Manager(AbstractAgent, Agent):
                 continue  # dead troops get one last perception (with their death)
             msg = Message(to=troop.name)
             msg.set_metadata(str(Performative.PERFORMATIVE), str(Performative.PERCEPTION))
-            msg.body = json.dumps(self.world.perception(troop.name), separators=(",", ":"))
+            perception = wire_perception(self.world.perception(troop.name))
+            msg.body = json.dumps(perception, separators=(",", ":"))
             await behaviour.send(msg)
             self.perceptions_sent += 1
 

@@ -231,3 +231,27 @@ def test_service_agent_ignores_unknown_teams():
     assert service.get_service({Belief.NAME: "medic", Belief.TEAM: TEAM_AXIS}, "q@localhost") == [
         "m@localhost"
     ]
+
+
+def test_wire_perception_is_compact_and_reads_back():
+    import json
+
+    from pygomas.protocol import sight, wire_perception
+
+    seen = {"team": 200, "type": 1, "angle": 0.123456789, "distance": 12.3456789,
+            "health": 80, "x": 1.23456789, "y": 0.0, "z": 9.87654321}  # fmt: skip
+    perception = {
+        "t": 1.5,
+        "body": {"position": [1.23456789, 0.0, 2.0], "destination": None, "path": [[1, 2]],
+                 "health": 100},  # fmt: skip
+        "fov": [seen],
+        "events": [],
+    }
+    wire = wire_perception(perception)
+    assert wire["body"]["position"] == [1.235, 0.0, 2.0]
+    assert wire["body"]["destination"] is None and wire["body"]["path"] == [[1, 2]]
+    assert wire["fov"] == [[200, 1, 0.1235, 12.346, 80, 1.235, 0.0, 9.877]]
+    assert len(json.dumps(wire["fov"])) < len(json.dumps(perception["fov"])) / 2
+    back = sight(json.loads(json.dumps(wire))["fov"][0])
+    assert back["team"] == 200 and back["distance"] == 12.346 and back["z"] == 9.877
+    assert sight(seen) is seen  # dicts are accepted too

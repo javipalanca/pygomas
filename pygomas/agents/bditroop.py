@@ -37,7 +37,7 @@ from pygomas.config import (  # noqa: F401  (CLASS_* re-exported: old imports)
 )
 from pygomas.map import TerrainMap
 from pygomas.ontology import Action, Belief, Performative, Service
-from pygomas.protocol import REPLY_TIMEOUT, parse_body, sent_by
+from pygomas.protocol import REPLY_TIMEOUT, parse_body, sent_by, sight
 from pygomas.utils.mobile import Mobile
 from pygomas.utils.sight import Sight
 from pygomas.utils.threshold import Threshold
@@ -596,7 +596,8 @@ class BDITroop(AbstractAgent, BDIAgent):
         """Turn the field of view into ``fov_objects`` and the ``*_in_fov`` beliefs."""
         self.fov_objects = []
         seen = {Belief.PACKS_IN_FOV: [], Belief.FRIENDS_IN_FOV: [], Belief.ENEMIES_IN_FOV: []}
-        for idx, obj in enumerate(fovs or []):
+        for idx, entry in enumerate(fovs or []):
+            obj = sight(entry)
             s = Sight()
             s.sight_id = idx
             s.team = int(obj["team"])

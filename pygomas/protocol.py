@@ -52,3 +52,31 @@ def parse_body(msg, *required, kind=dict):
         logger.warning("Ignoring a message from {} without {}: {!r}", msg.sender, missing, msg.body)
         return None
     return content
+
+
+# A seen object travels in a perception as a list with these fields, in this order (a dict
+# per object, with its keys and 17-digit floats, made perceptions several times bigger).
+SIGHT_FIELDS = ("team", "type", "angle", "distance", "health", "x", "y", "z")
+
+
+def _r(value, digits):
+    return round(value, digits) if isinstance(value, float) else value
+
+
+def wire_perception(perception):
+    """A perception of the world as the manager sends it: compact and rounded."""
+    body = {k: [_r(v, 3) for v in value] if isinstance(value, list) and k != "path" else _r(value, 3)
+            for k, value in perception["body"].items()}  # fmt: skip
+    fov = [
+        [s["team"], s["type"], _r(s["angle"], 4), _r(s["distance"], 3), s["health"],
+         _r(s["x"], 3), _r(s["y"], 3), _r(s["z"], 3)]  # fmt: skip
+        for s in perception["fov"]
+    ]
+    return dict(perception, body=body, fov=fov)
+
+
+def sight(entry):
+    """A seen object of a perception as a dict (from the list on the wire, or a dict)."""
+    if isinstance(entry, dict):
+        return entry
+    return dict(zip(SIGHT_FIELDS, entry, strict=False))

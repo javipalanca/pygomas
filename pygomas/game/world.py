@@ -9,6 +9,8 @@ import math
 import random
 from collections import deque
 
+import numpy as np
+
 from loguru import logger
 
 from pygomas.algorithms.jps import JPSAlgorithm
@@ -106,6 +108,12 @@ class GameWorld:
         self.size_z = terrain.get_size_z()
         # walkable[x][z]: reading nested lists is much faster than numpy scalars
         self.walkable = (terrain.terrain[:, :, 1] != 0).tolist()
+        # walls[x][z]: walls in the cells [0, x) x [0, z) (a summed-area table), to know at
+        # once whether there is no wall at all between two points (see _no_wall_between)
+        blocked = (terrain.terrain[:, :, 1] == 0).astype(np.int64)
+        table = np.zeros((self.size_x + 1, self.size_z + 1), dtype=np.int64)
+        table[1:, 1:] = blocked[: self.size_x, : self.size_z].cumsum(0).cumsum(1)
+        self.walls = table.tolist()
 
         self.troops = {}
         self.objects = {}
@@ -460,10 +468,14 @@ class GameWorld:
         Visible: closer than the view radius, inside the view cone and with no wall in
         between (the same rules and results as pygomas 0.6).
         """
-        v = Vector3D(v=position)
-        v.sub(troop.position)
+        origin = troop.position
+        dx, dy, dz = position.x - origin.x, position.y - origin.y, position.z - origin.z
+        radius = self.rules.view_radius
+        if dx * dx + dy * dy + dz * dz >= radius * radius:  # most troops: far away
+            return None
+        v = Vector3D(x=dx, y=dy, z=dz)
         distance = v.length()
-        if distance >= self.rules.view_radius:
+        if distance >= radius:
             return None
         heading = troop.heading
         angle = heading.dot(v)
@@ -476,10 +488,27 @@ class GameWorld:
         angle = math.acos(min(1, angle))
         if angle > self.rules.view_angle:
             return None
-        distance_terrain = self.intersect_with_walls(troop.position, v, distance=distance)
-        if distance_terrain is None or not distance < distance_terrain:
-            return None
+        if not self._no_wall_between(origin, position):
+            distance_terrain = self.intersect_with_walls(origin, v, distance=distance)
+            if distance_terrain is None or not distance < distance_terrain:
+                return None
         return distance, angle
+
+    # How far (in cells) the ray of intersect_with_walls can be from the straight line, plus
+    # the step it takes past its end
+    _RAY_MARGIN = 2
+
+    def _no_wall_between(self, a, b):
+        """True if there is no wall in the rectangle around a and b (plus a margin), so the
+        ray of :meth:`intersect_with_walls` from a cannot meet any before passing b. False
+        when there may be one (or the rectangle leaves the map): then walk the ray."""
+        m = self._RAY_MARGIN
+        x0, x1 = math.floor(min(a.x, b.x)) - m, math.floor(max(a.x, b.x)) + m + 1
+        z0, z1 = math.floor(min(a.z, b.z)) - m, math.floor(max(a.z, b.z)) + m + 1
+        if x0 < 0 or z0 < 0 or x1 > self.size_x or z1 > self.size_z:
+            return False
+        w = self.walls
+        return w[x1][z1] - w[x0][z1] - w[x1][z0] + w[x0][z0] == 0
 
     def field_of_view(self, troop):
         """What ``troop`` sees: list of dicts with team, type, angle, distance, health, x, y, z."""
@@ -546,7 +575,8 @@ class GameWorld:
         """Distance from ``origin`` to the first wall along ``vector``.
 
         Stops (returning the distance walked) once past ``distance``; 0.0 if it leaves the
-        map without meeting a wall. Same algorithm as pygomas 0.6.
+        map without meeting a wall. The algorithm of pygomas 0.6, with the direction of the
+        ray fixed.
         """
         if vector.length() == 0:
             return 0.0
@@ -555,17 +585,20 @@ class GameWorld:
         inc = 0
         sgn = 1.0
         e = 0.0
-        if abs(step.x) > abs(step.z):
+        # One cell along the main axis per step. (pygomas 0.6 divided the second
+        # component after changing the first, so the ray did not go towards the target.)
+        ax, az = abs(step.x), abs(step.z)
+        if ax > az:
             if step.z < 0:
                 sgn = -1
-            step.x /= abs(step.x)
-            step.z /= abs(step.x)
+            step.x /= ax
+            step.z /= ax
         else:
             if step.x < 0:
                 sgn = -1
             inc = 1
-            step.x /= abs(step.z)
-            step.z /= abs(step.z)
+            step.x /= az
+            step.z /= az
         walked = 0.0
         step_length = math.hypot(step.x, step.z)
         px, pz = origin.x, origin.z

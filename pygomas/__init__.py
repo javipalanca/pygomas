@@ -1,3 +1,4 @@
+import pygomas.xmpp_speedups  # noqa: F401 (installs a faster XML escape in slixmpp)
 import pygomas.utils.sight
 import pygomas.agents.service
 import pygomas.config
