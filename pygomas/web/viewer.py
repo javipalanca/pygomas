@@ -132,7 +132,7 @@ class WebViewer:
         try:
             text = await asyncio.to_thread(_read_gzip_text, self.replay_path)
         except (OSError, EOFError, UnicodeDecodeError) as e:
-            raise web.HTTPInternalServerError(text="cannot read the replay: {}".format(e))
+            raise web.HTTPInternalServerError(text="cannot read the replay: {}".format(e)) from None
         response = web.Response(text=text, content_type="application/x-ndjson")
         response.enable_compression()
         return response
