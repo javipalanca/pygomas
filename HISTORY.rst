@@ -39,6 +39,9 @@ New:
   the ASL line), plans and the log of its reasoning, live. The manager asks the troop
   (``inspect``/``inspection`` messages); the troop traces its reasoning only while someone
   looks at it.
+* Routes in the web viewer: the selected troop shows the path it is walking (live and in
+  replays), and a switch shows the routes of all troops.
+* ``examples/60_troops``: a game with 60 troops.
 * Replay files: ``pygomas manager --replay FILE`` records the match (gzip JSON lines: map,
   rules, seed, troops, every frame and the result), and ``pygomas replay FILE`` plays it in the
   web viewer (pause, speed, seek). ``pygomas replay --log`` still plays old dump files with

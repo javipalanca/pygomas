@@ -18,7 +18,7 @@ VERSION = 1
 # Events worth showing in a viewer (the others are for the troops)
 VIEWER_EVENTS = {
     "shot", "hit", "died", "pack_taken", "pack_expired", "object_placed",
-    "flag_taken", "flag_dropped", "flag_returned", "finished",
+    "flag_taken", "flag_dropped", "flag_returned", "finished", "route",
 }  # fmt: skip
 
 

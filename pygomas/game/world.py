@@ -319,6 +319,8 @@ class GameWorld:
         troop.path = deque(path)
         troop.destination = Vector3D(x=float(x), y=float(y), z=float(z))
         self.emit("destination", name, to_troop=True, position=[float(x), float(y), float(z)])
+        # For the viewers: the route the troop will walk (its JPS jump points)
+        self.emit("route", name, path=[[round(cx, 1), round(cz, 1)] for cx, cz in path])
         return True
 
     def stop(self, name):

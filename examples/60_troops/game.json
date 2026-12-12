@@ -1,0 +1,12 @@
+{
+  "allied": [
+    {"rank": "BDISoldier", "name": "soldier_allied", "password": "secret", "amount": 20},
+    {"rank": "BDIMedic", "name": "medic_allied", "password": "secret", "amount": 5},
+    {"rank": "BDIFieldOp", "name": "fieldop_allied", "password": "secret", "amount": 5}
+  ],
+  "axis": [
+    {"rank": "BDISoldier", "name": "soldier_axis", "password": "secret", "amount": 20},
+    {"rank": "BDIMedic", "name": "medic_axis", "password": "secret", "amount": 5},
+    {"rank": "BDIFieldOp", "name": "fieldop_axis", "password": "secret", "amount": 5}
+  ]
+}

@@ -261,6 +261,8 @@ canvas.pointer { cursor: pointer; }
 .vitals div { display: grid; grid-template-columns: 50px 1fr 30px; gap: 8px; align-items: center; }
 .vitals b { color: var(--text); text-align: right; font-variant-numeric: tabular-nums; }
 .vitals .bar { height: 6px; }
+.vitals .route-line { margin: 2px 0 0; color: var(--muted); font-size: 12px; }
+.vitals .route-line b { color: var(--gold); font-weight: 600; text-align: left; }
 .tabs { display: flex; gap: 2px; background: #1f2530; border-radius: 8px; padding: 2px; border: 1px solid var(--line); }
 .tabs button {
   flex: 1; border: 0; background: transparent; padding: 5px 4px; border-radius: 6px; cursor: pointer;

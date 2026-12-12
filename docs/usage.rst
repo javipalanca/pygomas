@@ -512,6 +512,11 @@ The ASL programs are checked before any troop connects: a missing file or a synt
    game does not slow down. This works in live matches only (a replay records the
    battlefield, not the minds). Press Esc or ← to go back to the teams.
 
+   **Routes.** The selected troop also shows, on the map, the route it is walking: the
+   path the world found for its last ``.goto`` (the turning points of the JPS path), from
+   where it is to its goal, and the panel says how far it still has to go. The *All routes*
+   switch shows the routes of every troop. Routes are also recorded in replays.
+
    To watch a recorded match (``pygomas manager --replay match.replay.gz``):
 
    ::

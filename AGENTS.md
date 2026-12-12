@@ -30,6 +30,7 @@ Message protocol (v2, 0.7.0): metadata key `"performative"` selects the behaviou
 `objective` (mode beliefs + first perception), `perception` (10/s: body, fov, events), `game`,
 `inspect` (the web viewer wants the troop's mind; the troop answers `inspection` on the same
 thread: `agents/inspection.py`, traced only while someone looks).
+Viewer-only events (`replay.VIEWER_EVENTS`) include `route` (the path of each `goto`).
 The manager never trusts a troop's position/health/ammo: only the world changes them.
 Design and plan: `docs/architecture.md`.
 

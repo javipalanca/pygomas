@@ -23,6 +23,7 @@ const state = {
   feed: [], feedDirty: true, fx: [], lastHitBy: {}, hover: null,
   teamOf: {},         // troop name -> team
   selected: null,     // the troop whose mind is shown
+  routes: new Map(),  // troop name -> the route (map points) it was told to walk last
   world: null,        // what is drawn now
 };
 const images = {};
@@ -260,7 +261,11 @@ function processFrame(frame, withEffects) {
                                damage: e.damage, text: `-${e.damage}`, color: "#ff6b5e" });
         }
         break;
+      case "route":
+        state.routes.set(who, e.path || []);
+        break;
       case "died":
+        state.routes.delete(who);
         if (withEffects) state.fx.push({ kind: "skull", t0: start + 0.15, dur: 1.5, pos: posOf(who) });
         addFeed(frame.t, "kill", killText(who));
         break;
@@ -326,7 +331,8 @@ function draw(world, now) {
   ctx.clearRect(0, 0, px(w), px(h));
   ctx.drawImage(background, 0, 0, px(w), px(h));
   const show = { names: $("show-names").checked, bars: $("show-bars").checked,
-                 fov: $("show-fov").checked, shots: $("show-shots").checked };
+                 fov: $("show-fov").checked, shots: $("show-shots").checked,
+                 routes: $("show-routes").checked };
   const C = px(cell());
   const anim = Math.floor(now * 9) % 8 + 1;
   const agents = new Map(world.agents.map((a) => [a.name, a]));
@@ -344,6 +350,13 @@ function draw(world, now) {
     if (ready(img)) drawImageContain(ctx, img, px(x) - s / 2, px(z) - s / 2 + bob, s, s, 1);
   }
 
+  // planned routes: every one (if asked) and the selected troop's, under the troops
+  if (show.routes) {
+    for (const a of world.agents) if (a.name !== state.selected) drawRoute(a, C, now, false);
+  }
+  const chosen = state.selected && agents.get(state.selected);
+  if (chosen) drawRoute(chosen, C, now, true);
+
   // graves first, then the living
   const sorted = [...world.agents].sort((a, b) => (a.health > 0) - (b.health > 0));
   for (const a of sorted) drawTroop(a, C, anim, now, show);
@@ -356,6 +369,66 @@ function draw(world, now) {
 
   if (show.shots) drawEffects(agents, C);
   else drawEffects(agents, C, ["text", "skull"]);
+}
+
+// What is left of the route of troop a: from where it is now to the end of its path, or
+// null if it is not walking. The world moves a troop from point to point of its path, so the
+// points before the nearest one (or that one, if the troop is already past it) are done.
+function routeLeft(a) {
+  const path = state.routes.get(a.name);
+  if (!path || !path.length || a.health <= 0) return null;
+  if (!a.velocity || (!a.velocity[0] && !a.velocity[2])) return null;  // it stopped or arrived
+  const x = a.position[0], z = a.position[2];
+  const d = (p, q) => Math.hypot(p[0] - q[0], p[1] - q[1]);
+  let k = 0, best = Infinity;
+  path.forEach((p, i) => { const dist = d(p, [x, z]); if (dist < best) { best = dist; k = i; } });
+  if (k + 1 < path.length && d([x, z], path[k + 1]) < d(path[k], path[k + 1])) k += 1;
+  return [[x, z], ...path.slice(k)];
+}
+
+function routeLength(points) {
+  let total = 0;
+  for (let i = 1; i < points.length; i++) {
+    total += Math.hypot(points[i][0] - points[i - 1][0], points[i][1] - points[i - 1][1]);
+  }
+  return total;
+}
+
+function drawRoute(a, C, now, selected) {
+  const points = routeLeft(a);
+  if (!points) return;
+  const team = TEAMS[a.team] || TEAMS[100];
+  const color = selected ? GOLD : `rgba(${team.rgb}, 0.55)`;
+  ctx.save();
+  ctx.lineJoin = "round"; ctx.lineCap = "round";
+  ctx.beginPath();
+  points.forEach(([x, z], i) => (i ? ctx.lineTo(px(x), px(z)) : ctx.moveTo(px(x), px(z))));
+  if (selected) {  // a dark halo so it reads on any terrain
+    ctx.strokeStyle = "rgba(0,0,0,0.45)";
+    ctx.lineWidth = Math.max(4, C * 0.32);
+    ctx.stroke();
+  }
+  ctx.setLineDash(selected ? [C * 0.5, C * 0.3] : [C * 0.3, C * 0.3]);
+  ctx.lineDashOffset = -now * C * (selected ? 2 : 1);  // marching towards the goal
+  ctx.strokeStyle = color;
+  ctx.lineWidth = selected ? Math.max(2, C * 0.16) : Math.max(1, C * 0.08);
+  ctx.stroke();
+  ctx.setLineDash([]);
+  // the jump points of the path, and the goal
+  ctx.fillStyle = color;
+  for (const [x, z] of points.slice(1, -1)) {
+    ctx.beginPath(); ctx.arc(px(x), px(z), selected ? Math.max(2.5, C * 0.14) : Math.max(1.5, C * 0.08), 0, 2 * Math.PI); ctx.fill();
+  }
+  const [gx, gz] = points[points.length - 1];
+  const r = selected ? C * 0.45 : C * 0.25;
+  ctx.lineWidth = selected ? Math.max(2, C * 0.12) : 1;
+  ctx.strokeStyle = color;
+  ctx.beginPath(); ctx.arc(px(gx), px(gz), r, 0, 2 * Math.PI); ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(px(gx) - r * 0.6, px(gz) - r * 0.6); ctx.lineTo(px(gx) + r * 0.6, px(gz) + r * 0.6);
+  ctx.moveTo(px(gx) + r * 0.6, px(gz) - r * 0.6); ctx.lineTo(px(gx) - r * 0.6, px(gz) + r * 0.6);
+  ctx.stroke();
+  ctx.restore();
 }
 
 function drawCones(world) {
@@ -720,6 +793,7 @@ function seekTo(t) {
   if (state.time < end) $("banner").className = "banner hidden";
   // Start the events again from the beginning (fast, and keeps the feed right)
   state.feed = []; state.fx = []; state.seen = 0; state.lastHitBy = {}; state.feedDirty = true;
+  state.routes = new Map();
 }
 
 function buildMarkers() {
@@ -899,6 +973,10 @@ function updateVitals(world) {
   $("mind-health-n").textContent = a.health;
   $("mind-ammo").style.width = `${a.ammo}%`;
   $("mind-ammo-n").textContent = a.ammo;
+  const route = routeLeft(a);
+  $("mind-route").innerHTML = a.health <= 0 ? ""
+    : route ? `Walking to <b>(${Math.round(route[route.length - 1][0])}, ${Math.round(route[route.length - 1][1])})</b> · ${Math.round(routeLength(route))} units left · ${route.length - 2} turns`
+    : "Standing still";
   const st = $("mind-state");
   if (a.health <= 0) { st.textContent = "dead"; st.className = "mstate dead"; }
   else if (state.mode !== "live") { st.textContent = "replay"; st.className = "mstate"; }

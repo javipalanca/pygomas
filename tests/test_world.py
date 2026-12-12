@@ -13,7 +13,7 @@ from pygomas.config import (
     TEAM_ALLIED,
     TEAM_AXIS,
 )
-from pygomas.game import CaptureTheFlag, GameMode, GameWorld, Rules
+from pygomas.game import CaptureTheFlag, GameMode, GameWorld, Rules, replay
 from pygomas.map import TerrainMap
 from pygomas.utils.vector import Vector3D
 
@@ -120,6 +120,21 @@ def test_troops_never_walk_through_walls():
         if not a.path:
             break
     assert (a.position.x, a.position.z) == (176, 120)
+
+
+def test_goto_tells_the_viewers_the_route():
+    w = started()
+    place(w, "a@localhost", 40, 120)
+    assert w.goto("a@localhost", 176, 0, 120)
+    events = w.step()
+    routes = [e for e in events if e.kind == "route"]
+    assert len(routes) == 1 and routes[0].troop == "a@localhost"
+    path = routes[0].data["path"]
+    assert path[-1] == [176, 120] and len(path) > 1  # around the walls of the centre
+    # only for the viewers: the troop does not get it
+    assert "route" not in [e["kind"] for e in w.perception("a@localhost")["events"]]
+    # ...but the viewers and the replays do
+    assert "route" in [e["kind"] for e in replay.frame(w.snapshot(), events)["events"]]
 
 
 def test_goto_into_a_wall_is_refused():
