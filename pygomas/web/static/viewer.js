@@ -28,7 +28,11 @@ const state = {
 };
 const images = {};
 let background = null;
-let scale = 1;        // pixels per map unit
+let scale = 1;        // pixels per map unit (the whole map fits the board)
+// the camera: zoom (1 = the whole map) and the map point at the top left corner
+const view = { zoom: 1, x: 0, z: 0, follow: false };
+let backgroundView = "";  // the view the background was drawn for
+const MAX_ZOOM = 8;
 
 // ---------------------------------------------------------------- assets
 
@@ -116,10 +120,18 @@ function drawBackground() {
   const map = state.header.map;
   const [w, h] = map.size;
   const ratio = window.devicePixelRatio || 1;
-  const bg = document.createElement("canvas");
-  bg.width = canvas.width; bg.height = canvas.height;
+  // what the board shows now (the whole map, or a part of it when zoomed in), sharp; the
+  // same canvas every time (following a troop draws it again on every frame)
+  const bg = background || document.createElement("canvas");
+  if (bg.width !== canvas.width || bg.height !== canvas.height) {
+    bg.width = canvas.width; bg.height = canvas.height;
+  }
   const b = bg.getContext("2d");
-  b.setTransform(ratio, 0, 0, ratio, 0, 0);
+  b.setTransform(1, 0, 0, 1, 0, 0);
+  b.fillStyle = "#0b0f15";
+  b.fillRect(0, 0, bg.width, bg.height);
+  const k = ratio * view.zoom;
+  b.setTransform(k, 0, 0, k, -px(view.x) * k, -px(view.z) * k);
   const W = px(w), H = px(h), C = px(map.scale);
 
   // ground
@@ -327,13 +339,20 @@ function catchUp() {
 
 function draw(world, now) {
   const [w, h] = state.header.map.size;
-  if (!background) drawBackground();
-  ctx.clearRect(0, 0, px(w), px(h));
-  ctx.drawImage(background, 0, 0, px(w), px(h));
+  if (view.follow && state.selected) followSelected(world);
+  const key = `${view.zoom},${view.x},${view.z},${canvas.width}`;
+  if (!background || backgroundView !== key) { drawBackground(); backgroundView = key; }
+  const ratio = window.devicePixelRatio || 1;
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.drawImage(background, 0, 0);
+  const k = ratio * view.zoom;
+  ctx.setTransform(k, 0, 0, k, -px(view.x) * k, -px(view.z) * k);
   const show = { names: $("show-names").checked, bars: $("show-bars").checked,
                  fov: $("show-fov").checked, shots: $("show-shots").checked,
                  routes: $("show-routes").checked };
-  const C = px(cell());
+  // When zoomed in, positions spread out by the zoom, troops grow only by its square root
+  // (so crowds come apart) and texts keep their size on the screen.
+  const C = px(cell()) / Math.sqrt(view.zoom);
   const anim = Math.floor(now * 9) % 8 + 1;
   const agents = new Map(world.agents.map((a) => [a.name, a]));
 
@@ -513,13 +532,14 @@ function drawTroop(a, C, anim, now, show) {
     top -= bh + 3;
   }
   if (show.names) {
-    const fs = clamp(C * 0.48, 9, 12);
+    const Z = view.zoom;
+    const fs = clamp(C * Math.sqrt(Z) * 0.48, 9, 12) / Z;
     ctx.font = `600 ${fs}px Inter, system-ui, sans-serif`;
     ctx.textAlign = "center";
     const tw = ctx.measureText(a.name).width;
-    roundRect(x - tw / 2 - 4, top - fs - 3, tw + 8, fs + 4, 4, "rgba(10,12,16,0.72)");
+    roundRect(x - tw / 2 - 4 / Z, top - fs - 3 / Z, tw + 8 / Z, fs + 4 / Z, 4 / Z, "rgba(10,12,16,0.72)");
     ctx.fillStyle = team.color;
-    ctx.fillText(a.name, x, top - 3);
+    ctx.fillText(a.name, x, top - 3 / Z);
   }
 }
 
@@ -533,7 +553,7 @@ function roundRect(x, y, w, h, r, fill) {
 
 function drawFlag(x, z, index, size, now) {
   const img = image(`flag_${index}.png`);
-  const h = px(cell()) * 2.3 * size;
+  const h = px(cell()) / Math.sqrt(view.zoom) * 2.3 * size;
   const glow = ctx.createRadialGradient(x, z, 0, x, z, h * 0.7);
   glow.addColorStop(0, `rgba(242,184,75,${0.35 + 0.15 * Math.sin(now * 4)})`);
   glow.addColorStop(1, "rgba(242,184,75,0)");
@@ -623,12 +643,12 @@ function drawEffects(agents, C, only) {
       case "text": {
         const pos = where(f.at, f.pos);
         if (!pos) break;
-        const fs = clamp(C * 0.62, 10, 15);
+        const fs = clamp(C * Math.sqrt(view.zoom) * 0.62, 10, 15) / view.zoom;
         ctx.font = `800 ${fs}px Inter, system-ui, sans-serif`;
         ctx.textAlign = "center";
         const x = px(pos[0]) + C * 0.7, z = px(pos[1]) - C * (1.1 + 1.4 * p);
         ctx.globalAlpha = p < 0.7 ? 1 : (1 - p) / 0.3;
-        ctx.lineWidth = 3; ctx.strokeStyle = "rgba(0,0,0,0.75)";
+        ctx.lineWidth = 3 / view.zoom; ctx.strokeStyle = "rgba(0,0,0,0.75)";
         ctx.strokeText(f.text, x, z);
         ctx.fillStyle = f.color; ctx.fillText(f.text, x, z);
         ctx.globalAlpha = 1;
@@ -636,7 +656,7 @@ function drawEffects(agents, C, only) {
       }
       case "skull": {
         if (!f.pos) break;
-        const fs = clamp(C * 1.1, 14, 26);
+        const fs = clamp(C * Math.sqrt(view.zoom) * 1.1, 14, 26) / Math.sqrt(view.zoom);
         ctx.font = `${fs}px system-ui, sans-serif`;
         ctx.textAlign = "center";
         ctx.globalAlpha = p < 0.6 ? 1 : (1 - p) / 0.4;
@@ -923,18 +943,116 @@ function setupMind() {
     };
   }
   $("mind-filter").oninput = () => renderMind();
+  setupZoom();
+}
+
+// ---------------------------------------------------------------- zoom and pan
+
+function mapPoint(e) {
+  const r = canvas.getBoundingClientRect();
+  return [view.x + (e.clientX - r.left) / (scale * view.zoom),
+          view.z + (e.clientY - r.top) / (scale * view.zoom)];
+}
+
+function clampView() {
+  const [w, h] = state.header ? state.header.map.size : [0, 0];
+  view.zoom = clamp(view.zoom, 1, MAX_ZOOM);
+  view.x = clamp(view.x, 0, w - w / view.zoom);
+  view.z = clamp(view.z, 0, h - h / view.zoom);
+  $("zoom-level").textContent = view.zoom > 1.01 ? `${view.zoom.toFixed(1)}×` : "";
+  $("zoom-controls").classList.toggle("zoomed", view.zoom > 1.01);
+  $("zoom-follow").classList.toggle("on", view.follow);
+}
+
+// Zoom by `factor` keeping the map point under (mx, mz) where it is on the screen
+function zoomAt(factor, mx, mz) {
+  const old = view.zoom;
+  const zoom = clamp(old * factor, 1, MAX_ZOOM);
+  view.x = mx - (mx - view.x) * old / zoom;
+  view.z = mz - (mz - view.z) * old / zoom;
+  view.zoom = zoom;
+  clampView();
+}
+
+function resetZoom() {
+  view.zoom = 1; view.x = 0; view.z = 0; view.follow = false;
+  clampView();
+}
+
+function followSelected(world) {
+  const a = world.agents.find((x) => x.name === state.selected);
+  if (!a) return;
+  const [w, h] = state.header.map.size;
+  const vw = w / view.zoom, vh = h / view.zoom;
+  // ease towards the troop, so the camera does not jump
+  view.x += (a.position[0] - vw / 2 - view.x) * 0.2;
+  view.z += (a.position[2] - vh / 2 - view.z) * 0.2;
+  clampView();
+}
+
+function setupZoom() {
+  canvas.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    const [mx, mz] = mapPoint(e);
+    // a notch of the wheel is ~100 px; touchpads send small steps
+    zoomAt(Math.exp(-e.deltaY * (e.deltaMode === 1 ? 0.06 : 0.002)), mx, mz);
+  }, { passive: false });
+
+  let drag = null;
+  canvas.addEventListener("mousedown", (e) => {
+    if (e.button !== 0) return;
+    drag = { x: e.clientX, y: e.clientY, vx: view.x, vz: view.z, moved: false };
+  });
+  window.addEventListener("mousemove", (e) => {
+    if (!drag) return;
+    const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+    if (!drag.moved && Math.hypot(dx, dy) < 4) return;
+    drag.moved = true;
+    view.follow = false;
+    view.x = drag.vx - dx / (scale * view.zoom);
+    view.z = drag.vz - dy / (scale * view.zoom);
+    clampView();
+    canvas.classList.add("grabbing");
+  });
+  window.addEventListener("mouseup", () => {
+    if (drag && drag.moved) canvas.dataset.dragged = "1";
+    drag = null;
+    canvas.classList.remove("grabbing");
+  });
   canvas.addEventListener("click", (e) => {
+    if (canvas.dataset.dragged) { delete canvas.dataset.dragged; return; }  // the end of a drag
     const t = troopAt(e);
     if (t) selectTroop(t.name);
   });
-  canvas.addEventListener("mousemove", (e) => canvas.classList.toggle("pointer", !!troopAt(e)));
+  canvas.addEventListener("dblclick", (e) => { e.preventDefault(); resetZoom(); });
+  canvas.addEventListener("mousemove", (e) => {
+    if (!drag) canvas.classList.toggle("pointer", !!troopAt(e));
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.target.tagName === "INPUT") return;
+    const [w, h] = state.header ? state.header.map.size : [0, 0];
+    const cx = view.x + w / view.zoom / 2, cz = view.z + h / view.zoom / 2;
+    if (e.key === "+" || e.key === "=") zoomAt(1.25, cx, cz);
+    else if (e.key === "-") zoomAt(0.8, cx, cz);
+    else if (e.key === "0") resetZoom();
+    else if (e.key === "f" && state.selected) { view.follow = !view.follow; clampView(); }
+  });
+  $("zoom-in").onclick = () => { const [w, h] = state.header.map.size; zoomAt(1.5, view.x + w / view.zoom / 2, view.z + h / view.zoom / 2); };
+  $("zoom-out").onclick = () => { const [w, h] = state.header.map.size; zoomAt(1 / 1.5, view.x + w / view.zoom / 2, view.z + h / view.zoom / 2); };
+  $("zoom-reset").onclick = resetZoom;
+  $("zoom-follow").onclick = () => {
+    if (!state.selected) return;
+    view.follow = !view.follow;
+    if (view.follow && view.zoom < 2) view.zoom = 3;
+    clampView();
+  };
+  clampView();
 }
 
 function troopAt(e) {
   if (!state.world) return null;
-  const r = canvas.getBoundingClientRect();
-  const x = (e.clientX - r.left) / scale, z = (e.clientY - r.top) / scale;
-  let best = null, bestD = cell() * 1.3;
+  const [x, z] = mapPoint(e);
+  let best = null, bestD = cell() * 1.3 / Math.sqrt(view.zoom);
   for (const a of state.world.agents) {
     const d = Math.hypot(a.position[0] - x, a.position[2] - z) - (a.health > 0 ? 0.5 : 0);
     if (d < bestD) { best = a; bestD = d; }

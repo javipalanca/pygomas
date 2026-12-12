@@ -85,6 +85,11 @@ class ReadOnlyBody(AttributeError):
     """Raised when a troop tries to change what only the manager decides."""
 
 
+# More pending intentions and belief changes than this: the troop is behind (see
+# apply_field_of_view)
+MAX_BACKLOG = 10
+
+
 class BDITroop(AbstractAgent, BDIAgent):
     def __init__(
         self,
@@ -469,7 +474,21 @@ class BDITroop(AbstractAgent, BDIAgent):
             if not self.agent.from_manager(msg):
                 return
             perception = parse_body(msg, "body", "fov", "events")
+            # A perception is the whole state of the troop: if more arrived while it was
+            # busy, only the newest one matters (with the events of all of them). Reading
+            # them one by one, a slow troop (hundreds of troops in a process) fell further
+            # and further behind, reacting to what happened a minute ago.
+            events = list(perception["events"]) if perception is not None else []
+            while self.mailbox_size() > 0:
+                newer = await self.receive(timeout=0)
+                if not self.agent.from_manager(newer):
+                    continue
+                newer = parse_body(newer, "body", "fov", "events")
+                if newer is not None:
+                    events += newer["events"]
+                    perception = newer
             if perception is not None:
+                perception["events"] = events
                 await self.agent.process_perception(perception)
 
     class InspectBehaviour(CyclicBehaviour):
@@ -595,7 +614,8 @@ class BDITroop(AbstractAgent, BDIAgent):
     def apply_field_of_view(self, fovs):
         """Turn the field of view into ``fov_objects`` and the ``*_in_fov`` beliefs."""
         self.fov_objects = []
-        seen = {Belief.PACKS_IN_FOV: [], Belief.FRIENDS_IN_FOV: [], Belief.ENEMIES_IN_FOV: []}
+        # enemies first: their changes are handled before the (many) changes of friends
+        seen = {Belief.ENEMIES_IN_FOV: [], Belief.PACKS_IN_FOV: [], Belief.FRIENDS_IN_FOV: []}
         for idx, entry in enumerate(fovs or []):
             obj = sight(entry)
             s = Sight()
@@ -622,8 +642,26 @@ class BDITroop(AbstractAgent, BDIAgent):
         if not self.fov_objects:
             self.aimed_agent = None
         if self.bdi is not None:
+            # Enemies are perceived again every time (their + plans run on each perception:
+            # the soldiers keep shooting at an enemy that stands still). Friends and packs
+            # change only when they change: in a crowd, perceiving again a hundred friends
+            # ten times per second was most of the work of a troop.
+            # A troop that has not yet finished what the previous perceptions asked (e.g. a
+            # .shoot per enemy, every time) is not given the same enemies again, only the
+            # new ones: else the work piles up and it shoots at enemies long gone.
+            again = self.reasoning_backlog() <= MAX_BACKLOG
             for belief, values in seen.items():
-                self.perceive(belief, values)
+                if belief == Belief.ENEMIES_IN_FOV and again:
+                    self.perceive(belief, values)
+                else:
+                    self.bdi.set_beliefs(belief, values)
+
+    def reasoning_backlog(self):
+        """Intentions and belief changes the BDI reasoning of the troop has not handled yet."""
+        agent = getattr(self, "bdi_agent", None)
+        if agent is None:
+            return 0
+        return len(getattr(agent, "intentions", ())) + len(getattr(self, "bdi_intention_buffer", ()))
 
     def perceive(self, name, values):
         """Replace the beliefs ``name`` with one belief per value, perceived again.

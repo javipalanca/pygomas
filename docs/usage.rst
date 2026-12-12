@@ -521,6 +521,11 @@ of its XMPP server.
    game does not slow down. This works in live matches only (a replay records the
    battlefield, not the minds). Press Esc or ← to go back to the teams.
 
+   **Zoom.** The mouse wheel zooms in and out around the pointer; drag to move around and
+   double click (or ``0``) to see the whole map again. The buttons at the bottom right do
+   the same, and ◎ (or ``F``) follows the selected troop. Zoomed in, the troops spread out
+   and their names keep their size.
+
    **Routes.** The selected troop also shows, on the map, the route it is walking: the
    path the world found for its last ``.goto`` (the turning points of the JPS path), from
    where it is to its goal, and the panel says how far it still has to go. The *All routes*
@@ -679,7 +684,7 @@ The list of the main available beliefs available for troop agents is:
 * **friends_in_fov(ID, TYPE, ANGLE, DIST, HEALTH, [X,Y,Z])**: This belief tells the agent that a fellow teammate is visible in its view cone. The set of values is equivalent to the previous belief.
 * **packs_in_fov(ID, TYPE, ANGLE, DIST, HEALTH, [X,Y,Z])**: This belief tells the agent that a pack is visible in its view cone. In this case, the TYPE corresponds to 1001 (MEDICPACK), 1002 (AMMOPACK), 1003 (FLAG).
 
-There is one ``enemies_in_fov``, ``friends_in_fov`` or ``packs_in_fov`` belief for each object in the view cone, perceived again with every perception (10 times per game second by default): their ``+`` plans run for every visible object on each perception, even if it did not move, and the beliefs of objects that are no longer visible are removed.
+There is one ``enemies_in_fov``, ``friends_in_fov`` or ``packs_in_fov`` belief for each object in the view cone. Enemies are perceived again with every perception (10 times per game second by default): the ``+enemies_in_fov`` plans run for every visible enemy on each perception, even if it did not move. Friends and packs change only when they change: ``+friends_in_fov`` and ``+packs_in_fov`` run when one appears or its values (angle, distance, health...) change. The beliefs of objects that are no longer visible are removed. A troop that cannot keep up (hundreds of troops in a process) skips old perceptions and handles the newest one (with the events of all).
 
 
 

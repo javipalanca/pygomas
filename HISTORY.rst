@@ -42,6 +42,12 @@ New:
 * Routes in the web viewer: the selected troop shows the path it is walking (live and in
   replays), and a switch shows the routes of all troops.
 * ``examples/60_troops``: a game with 60 troops.
+* Troops react at once to what they see: a troop that falls behind handles only its newest
+  perception (with the events of all of them), and it is not given again the enemies it
+  still has to deal with (before, with 60 troops one in ten took 8 to 20 s to shoot at an
+  enemy in sight; with 200 none shot). Friends and packs in the view cone trigger their
+  ``+`` plans when they change, not on every perception.
+* Zoom in the web viewer: mouse wheel, drag, double click, and following a troop.
 * Big games are faster: the field of view travels as compact lists with rounded numbers
   (perceptions are several times smaller), slixmpp escapes the text of messages with
   ``str.replace`` instead of character by character (``pygomas.xmpp_speedups``), and the

@@ -137,7 +137,8 @@ def perception(**overrides):
 def spy_beliefs(troop):
     beliefs, seen = {}, {}
     troop.bdi.set_belief = lambda name, *args: beliefs.__setitem__(str(name), args)
-    troop.perceive = lambda name, values: seen.__setitem__(str(name), values)
+    troop.perceive = lambda name, values: seen.__setitem__(str(name), values)  # enemies
+    troop.bdi.set_beliefs = lambda name, values: seen.__setitem__(str(name), values)
     return beliefs, seen
 
 
@@ -255,3 +256,49 @@ def test_wire_perception_is_compact_and_reads_back():
     back = sight(json.loads(json.dumps(wire))["fov"][0])
     assert back["team"] == 200 and back["distance"] == 12.346 and back["z"] == 9.877
     assert sight(seen) is seen  # dicts are accepted too
+
+
+async def test_a_busy_troop_handles_the_newest_perception_with_every_event(troop):
+    from pygomas.agents.bditroop import BDITroop
+
+    handled = []
+
+    async def process(perception):
+        handled.append(perception)
+
+    troop.process_perception = process
+    troop.from_manager = lambda msg: True
+    queue = [
+        json.dumps(perception(t=1.0, events=[{"kind": "hit", "damage": 2}])),
+        json.dumps(perception(t=1.1, events=[{"kind": "pack_taken"}])),
+        json.dumps(perception(t=1.2, events=[])),
+    ]
+
+    class Msg:
+        def __init__(self, body):
+            self.body = body
+
+    behaviour = BDITroop.PerceptionBehaviour()
+    behaviour.set_agent(troop)
+
+    async def receive(timeout=None):
+        return Msg(queue.pop(0)) if queue else None
+
+    behaviour.receive = receive
+    behaviour.mailbox_size = lambda: len(queue)
+    await behaviour.run()
+    assert len(handled) == 1
+    assert handled[0]["t"] == 1.2
+    assert [e["kind"] for e in handled[0]["events"]] == ["hit", "pack_taken"]
+
+
+def test_a_troop_behind_gets_only_the_new_enemies(troop, monkeypatch):
+    again, diff = [], []
+    troop.perceive = lambda name, values: again.append(str(name))
+    troop.bdi.set_beliefs = lambda name, values: diff.append(str(name))
+    troop.apply_field_of_view(perception()["fov"])
+    assert again == ["enemies_in_fov"]  # up to date: the enemies are perceived again
+    again.clear(), diff.clear()
+    monkeypatch.setattr(troop, "reasoning_backlog", lambda: 50)
+    troop.apply_field_of_view(perception()["fov"])
+    assert again == [] and "enemies_in_fov" in diff  # behind: only what changed
