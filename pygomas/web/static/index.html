@@ -3,54 +3,84 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>pyGOMAS viewer</title>
+<title>pyGOMAS</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><circle cx='16' cy='16' r='11' fill='none' stroke='%23f2b84b' stroke-width='3'/><path d='M16 2v8M16 22v8M2 16h8M22 16h8' stroke='%23f2b84b' stroke-width='3'/></svg>">
 <link rel="stylesheet" href="/static/viewer.css">
 </head>
 <body>
 <header>
-  <div class="brand">py<b>GOMAS</b></div>
-  <div class="match"><span id="map-name">—</span><span class="sep">·</span><span id="mode-name">—</span></div>
+  <div class="brand">
+    <svg viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16" r="10" fill="none" stroke="currentColor" stroke-width="2.5"/><path d="M16 2v9M16 21v9M2 16h9M21 16h9" stroke="currentColor" stroke-width="2.5"/></svg>
+    <span>py<b>GOMAS</b></span>
+  </div>
+  <div class="match">
+    <span id="map-name">—</span>
+    <span id="mode-name" class="chip">—</span>
+  </div>
+
+  <div class="score">
+    <div class="side allied">
+      <span class="label">Allied</span>
+      <span class="pips" id="pips-100"></span>
+      <b id="alive-100">0</b>
+    </div>
+    <div class="flagstate" id="flag-state" title="The flag">⚑ —</div>
+    <div class="side axis">
+      <b id="alive-200">0</b>
+      <span class="pips" id="pips-200"></span>
+      <span class="label">Axis</span>
+    </div>
+  </div>
+
   <div class="clock"><span id="clock">0:00</span><span class="of">/ <span id="match-time">0:00</span></span></div>
   <div id="status" class="status connecting">connecting…</div>
+  <div class="progress"><i id="progress"></i></div>
 </header>
+
 <main>
-  <section class="board">
+  <section class="board" id="board-wrap">
     <canvas id="board" aria-label="Battlefield"></canvas>
     <div id="banner" class="banner hidden"></div>
+    <div id="loading" class="loading">Loading…</div>
   </section>
+
   <aside>
     <div class="teams">
-      <div class="team allied">
-        <h2>Allied <span class="alive" id="alive-100">0/0</span></h2>
+      <section class="team allied">
+        <h2><span>Allied</span><span class="count" id="count-100">0/0</span></h2>
         <ul id="troops-100"></ul>
-      </div>
-      <div class="team axis">
-        <h2>Axis <span class="alive" id="alive-200">0/0</span></h2>
+      </section>
+      <section class="team axis">
+        <h2><span>Axis</span><span class="count" id="count-200">0/0</span></h2>
         <ul id="troops-200"></ul>
-      </div>
+      </section>
     </div>
-    <div class="feed">
-      <h2>Events</h2>
+    <section class="feed">
+      <h2><span>Events</span></h2>
       <ol id="events"></ol>
-    </div>
+    </section>
     <div class="toggles">
-      <label><input type="checkbox" id="show-names" checked> names</label>
-      <label><input type="checkbox" id="show-bars" checked> health/ammo</label>
-      <label><input type="checkbox" id="show-fov"> view cones</label>
-      <label><input type="checkbox" id="show-shots" checked> shots</label>
+      <label class="switch"><input type="checkbox" id="show-names" checked><span>Names</span></label>
+      <label class="switch"><input type="checkbox" id="show-bars" checked><span>Health</span></label>
+      <label class="switch"><input type="checkbox" id="show-shots" checked><span>Shots</span></label>
+      <label class="switch"><input type="checkbox" id="show-fov"><span>View cones</span></label>
     </div>
   </aside>
 </main>
+
 <footer id="controls" class="hidden">
-  <button id="play" title="Play/pause (space)">❚❚</button>
-  <select id="speed" title="Speed">
-    <option value="0.5">0.5×</option>
-    <option value="1" selected>1×</option>
-    <option value="2">2×</option>
-    <option value="4">4×</option>
-    <option value="8">8×</option>
-  </select>
-  <input id="seek" type="range" min="0" max="1000" value="0" step="1" aria-label="Seek">
+  <button id="play" class="play" title="Play / pause (space)" aria-label="Play or pause"></button>
+  <div class="speeds" id="speeds" role="group" aria-label="Speed">
+    <button data-speed="0.5">½×</button>
+    <button data-speed="1" class="on">1×</button>
+    <button data-speed="2">2×</button>
+    <button data-speed="4">4×</button>
+    <button data-speed="8">8×</button>
+  </div>
+  <div class="timeline">
+    <div class="markers" id="markers"></div>
+    <input id="seek" type="range" min="0" max="1000" value="0" step="1" aria-label="Seek">
+  </div>
   <span id="seek-time">0:00</span>
 </footer>
 <script src="/static/viewer.js"></script>

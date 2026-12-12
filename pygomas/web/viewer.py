@@ -9,6 +9,7 @@ It listens on 127.0.0.1 by default. Pages only read: there is nothing to send to
 """
 
 import asyncio
+import gzip
 import json
 import os
 
@@ -21,6 +22,11 @@ DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8002
 # Frames waiting for a slow page before older ones are dropped
 CLIENT_QUEUE = 8
+
+
+def _read_gzip_text(path):
+    with gzip.open(path, "rt", encoding="utf-8") as f:
+        return f.read()
 
 
 def _dumps(obj):
@@ -121,10 +127,14 @@ class WebViewer:
     async def _replay(self, request):
         if not self.replay_path:
             raise web.HTTPNotFound()
-        # The file is gzip JSON lines: the browser inflates it (Content-Encoding).
-        response = web.FileResponse(self.replay_path)
-        response.headers["Content-Type"] = "application/x-ndjson"
-        response.headers["Content-Encoding"] = "gzip"
+        # Inflated here (not left to the browser with Content-Encoding): every browser gets
+        # plain JSON lines, compressed again on the wire if it accepts it.
+        try:
+            text = await asyncio.to_thread(_read_gzip_text, self.replay_path)
+        except (OSError, EOFError, UnicodeDecodeError) as e:
+            raise web.HTTPInternalServerError(text="cannot read the replay: {}".format(e))
+        response = web.Response(text=text, content_type="application/x-ndjson")
+        response.enable_compression()
         return response
 
     async def _websocket(self, request):

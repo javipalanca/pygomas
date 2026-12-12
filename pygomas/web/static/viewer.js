@@ -1,12 +1,16 @@
 "use strict";
 // pyGOMAS web viewer: draws a live match (WebSocket) or plays a replay file.
+// Positions are in map units (the server's world coordinates); `px()` turns them into pixels.
 
-const TEAMS = { 100: { key: "allied", color: "#e05a4f", fov: "rgba(224,90,79,0.13)" },
-                200: { key: "axis", color: "#5b8def", fov: "rgba(91,141,239,0.13)" } };
-const CLASS_NAMES = { 0: "soldier", 1: "soldier", 2: "medic", 3: "soldier", 4: "fieldops" };
-const CLASS_LETTER = { 0: "?", 1: "S", 2: "M", 3: "E", 4: "F" };
-const PACK_MEDIC = 1001, PACK_AMMO = 1002, PACK_FLAG = 1003;
-const SHOT_SECONDS = 0.18;
+const TEAMS = {
+  100: { key: "allied", name: "Allied", color: "#ef5b4c", rgb: "239,91,76", tracer: "255,178,120" },
+  200: { key: "axis", name: "Axis", color: "#4f8ff7", rgb: "79,143,247", tracer: "160,200,255" },
+};
+const CLASSES = {
+  0: ["soldier", "?"], 1: ["soldier", "S"], 2: ["medic", "M"], 3: ["soldier", "E"], 4: ["fieldops", "F"],
+};
+const PACK_MEDIC = 1001, PACK_FLAG = 1003;
+const GOLD = "#f2b84b";
 
 const $ = (id) => document.getElementById(id);
 const canvas = $("board");
@@ -14,53 +18,95 @@ const ctx = canvas.getContext("2d");
 
 const state = {
   mode: null, header: null, frames: [], result: null,
-  playing: true, speed: 1, time: 0, lastWall: null,
-  liveTimes: [],  // arrival times of the last live frames (for interpolation)
-  shots: [], events: [], seenEvents: 0, lastHitBy: {},
+  playing: true, speed: 1, time: 0, lastWall: null, arrived: 0,
+  seen: 0,            // frames whose events were processed
+  feed: [], feedDirty: true, fx: [], lastHitBy: {}, hover: null,
+  teamOf: {},         // troop name -> team
 };
 const images = {};
 let background = null;
-let scale = 1;
+let scale = 1;        // pixels per map unit
 
 // ---------------------------------------------------------------- assets
 
 function image(name) {
   if (!images[name]) {
     const img = new Image();
+    img.onload = () => { background = null; };  // draw the map again with it
     img.src = "/assets/" + name;
     images[name] = img;
   }
   return images[name];
 }
+const ready = (img) => img && img.complete && img.naturalWidth > 0;
 
 function preload() {
+  const names = ["terrain.jpg", "wall2.png", "base4.png", "base3.png", "medpack2.png", "ammopack.png",
+                 "grave_allied1.png", "grave_axis1.png"];
   for (const cls of ["soldier", "medic", "fieldops"]) {
     for (const team of ["allied", "axis"]) {
-      for (let i = 1; i <= 8; i++) image(`${cls}_${team}${i}.png`);
+      for (let i = 1; i <= 8; i++) names.push(`${cls}_${team}${i}.png`);
     }
   }
-  for (let i = 1; i <= 8; i++) image(`flag_${i}.png`);
-  ["medpack2.png", "ammopack.png", "grave_allied1.png", "grave_axis1.png", "wall2.png",
-   "base4.png", "base3.png", "terrain.jpg"].forEach(image);
+  for (let i = 1; i <= 8; i++) names.push(`flag_${i}.png`);
+  const all = names.map((n) => image(n).decode().catch(() => null));
+  // Do not wait for ever for a missing picture
+  return Promise.race([Promise.all(all), new Promise((ok) => setTimeout(ok, 4000))]);
 }
 
-const ready = (img) => img.complete && img.naturalWidth > 0;
+// ---------------------------------------------------------------- helpers
 
-// ---------------------------------------------------------------- layout
+const px = (v) => v * scale;
+const lerp = (a, b, f) => a + (b - a) * f;
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const short = (name) => (name || "?").split("@")[0];
+const cell = () => state.header.map.scale;  // map units per cell
+
+function clock(t) {
+  t = Math.max(0, Math.floor(t));
+  return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, "0")}`;
+}
+
+function hash(text) {  // small deterministic number in [0, 1)
+  let h = 2166136261;
+  for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 16777619);
+  return ((h >>> 0) % 10000) / 10000;
+}
+
+function healthColor(h) {
+  return h > 60 ? "#46c98a" : h > 30 ? "#e8c547" : "#ec5a4f";
+}
+
+function frameDt() {
+  const r = state.header?.rules || {};
+  return (r.perception_every || 2) / (r.tick_rate || 20);
+}
+
+function escapeHtml(text) {
+  return String(text).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+}
+
+// ---------------------------------------------------------------- layout and map
 
 function fit() {
   if (!state.header) return;
   const [w, h] = state.header.map.size;
-  const box = canvas.parentElement.getBoundingClientRect();
-  const size = Math.max(200, Math.min(box.width - 24, box.height - 24));
+  const box = $("board-wrap").getBoundingClientRect();
+  const avail = Math.max(200, Math.min(box.width - 32, box.height - 32));
   const ratio = window.devicePixelRatio || 1;
-  scale = size / Math.max(w, h);
-  canvas.style.width = `${w * scale}px`;
-  canvas.style.height = `${h * scale}px`;
+  scale = avail / Math.max(w, h);
+  canvas.style.width = `${Math.round(w * scale)}px`;
+  canvas.style.height = `${Math.round(h * scale)}px`;
   canvas.width = Math.round(w * scale * ratio);
   canvas.height = Math.round(h * scale * ratio);
   ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
   background = null;
+}
+
+function drawImageContain(c, img, x, y, w, h, fill = 0.82) {
+  const k = Math.min(w / img.naturalWidth, h / img.naturalHeight) * fill;
+  const iw = img.naturalWidth * k, ih = img.naturalHeight * k;
+  c.drawImage(img, x + (w - iw) / 2, y + (h - ih) / 2, iw, ih);
 }
 
 function drawBackground() {
@@ -71,287 +117,521 @@ function drawBackground() {
   bg.width = canvas.width; bg.height = canvas.height;
   const b = bg.getContext("2d");
   b.setTransform(ratio, 0, 0, ratio, 0, 0);
+  const W = px(w), H = px(h), C = px(map.scale);
+
+  // ground
   const terrain = image("terrain.jpg");
-  if (ready(terrain)) {
-    b.drawImage(terrain, 0, 0, w * scale, h * scale);
-  } else {
-    b.fillStyle = "#3f5a35"; b.fillRect(0, 0, w * scale, h * scale);
-  }
-  const drawBase = (area, img, color) => {
-    if (area[4] === false) return;
-    const [x0, z0, x1, z1] = area;
-    const sprite = image(img);
-    if (ready(sprite)) b.drawImage(sprite, x0 * scale, z0 * scale, (x1 - x0) * scale, (z1 - z0) * scale);
-    b.strokeStyle = color; b.lineWidth = 2;
-    b.strokeRect(x0 * scale, z0 * scale, (x1 - x0) * scale, (z1 - z0) * scale);
+  if (ready(terrain)) b.drawImage(terrain, 0, 0, W, H);
+  else { b.fillStyle = "#6b5a3e"; b.fillRect(0, 0, W, H); }
+  b.fillStyle = "rgba(12, 14, 18, 0.12)";
+  b.fillRect(0, 0, W, H);
+
+  // bases
+  const base = (area, team, sprite) => {
+    if (!area || area[4] === false) return;
+    const [x0, z0, x1, z1] = area.map(px);
+    const t = TEAMS[team];
+    b.fillStyle = `rgba(${t.rgb}, 0.16)`;
+    b.fillRect(x0, z0, x1 - x0, z1 - z0);
+    const img = image(sprite);
+    if (ready(img)) drawImageContain(b, img, x0, z0, x1 - x0, z1 - z0);
+    b.save();
+    b.setLineDash([6, 4]);
+    b.strokeStyle = `rgba(${t.rgb}, 0.9)`;
+    b.lineWidth = 1.5;
+    b.strokeRect(x0 + 0.75, z0 + 0.75, x1 - x0 - 1.5, z1 - z0 - 1.5);
+    b.restore();
+    const fs = clamp(C * 0.36, 8, 11), label = `${t.name.toUpperCase()} BASE`;
+    b.font = `700 ${fs}px Inter, system-ui, sans-serif`;
+    b.textAlign = "left";
+    const tw = b.measureText(label).width;
+    b.fillStyle = "rgba(10,12,16,0.75)";
+    b.fillRect(x0 + 3, z0 + 3, tw + 8, fs + 5);
+    b.fillStyle = t.color;
+    b.fillText(label, x0 + 7, z0 + fs + 4);
   };
-  drawBase(map.allied_base, "base4.png", TEAMS[100].color);
-  drawBase(map.axis_base, "base3.png", TEAMS[200].color);
+  base(map.allied_base, 100, "base4.png");
+  base(map.axis_base, 200, "base3.png");
+
+  // where the flag lives
+  if (map.target) {
+    const [tx, tz] = map.target.map(px);
+    b.save();
+    b.setLineDash([3, 3]);
+    b.strokeStyle = "rgba(242, 184, 75, 0.85)";
+    b.lineWidth = 1.5;
+    b.beginPath(); b.arc(tx, tz, C * 0.9, 0, 2 * Math.PI); b.stroke();
+    b.restore();
+  }
+
+  // walls, with a shadow
   const wall = image("wall2.png");
-  const cell = map.scale * scale;
+  const off = Math.max(1.5, C * 0.18);
+  b.fillStyle = "rgba(0, 0, 0, 0.38)";
+  map.walls.forEach((row, z) => {
+    for (let x = 0; x < row.length; x++) if (row[x] === "*") b.fillRect(x * C + off, z * C + off, C, C);
+  });
   map.walls.forEach((row, z) => {
     for (let x = 0; x < row.length; x++) {
       if (row[x] !== "*") continue;
-      if (ready(wall)) b.drawImage(wall, x * cell, z * cell, cell + 0.5, cell + 0.5);
-      else { b.fillStyle = "#555"; b.fillRect(x * cell, z * cell, cell, cell); }
+      if (ready(wall)) b.drawImage(wall, x * C, z * C, C + 0.6, C + 0.6);
+      else { b.fillStyle = "#4d4f55"; b.fillRect(x * C, z * C, C + 0.6, C + 0.6); }
     }
   });
+
+  // vignette
+  const g = b.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.35, W / 2, H / 2, Math.max(W, H) * 0.75);
+  g.addColorStop(0, "rgba(0,0,0,0)");
+  g.addColorStop(1, "rgba(0,0,0,0.35)");
+  b.fillStyle = g;
+  b.fillRect(0, 0, W, H);
   background = bg;
 }
 
 // ---------------------------------------------------------------- frames
 
-function lerp(a, b, f) { return a + (b - a) * f; }
-
 // The world at game time t: agents and packs, interpolated between two frames.
 function sample(t) {
   const frames = state.frames;
-  if (!frames.length) return null;
-  let hi = frames.findIndex((f) => f.t >= t);
-  if (hi === -1) return frames[frames.length - 1];
-  if (hi === 0) return frames[0];
-  const a = frames[hi - 1], b = frames[hi];
-  const f = b.t > a.t ? (t - a.t) / (b.t - a.t) : 1;
+  let lo = 0, hi = frames.length - 1;
+  if (t <= frames[0].t) return frames[0];
+  if (t >= frames[hi].t) return frames[hi];
+  while (hi - lo > 1) {
+    const mid = (lo + hi) >> 1;
+    if (frames[mid].t <= t) lo = mid; else hi = mid;
+  }
+  const a = frames[lo], b = frames[hi];
+  const f = (t - a.t) / (b.t - a.t);
   const before = new Map(a.agents.map((x) => [x.name, x]));
   return {
     t,
-    packs: b.packs,
+    packs: b.packs.map((p) => {
+      const q = a.packs.find((o) => o.id === p.id);
+      return q ? { ...p, position: [lerp(q.position[0], p.position[0], f), 0, lerp(q.position[2], p.position[2], f)] } : p;
+    }),
     agents: b.agents.map((x) => {
       const p = before.get(x.name);
-      if (!p || !x.health) return x;
+      if (!p || x.health <= 0) return x;
       return { ...x, position: [lerp(p.position[0], x.position[0], f), 0, lerp(p.position[2], x.position[2], f)] };
     }),
   };
 }
 
-function addFrame(frame) {
-  state.frames.push(frame);
-  if (state.mode === "live" && state.frames.length > 600) state.frames.splice(0, 300);
-}
+// ---------------------------------------------------------------- events and effects
 
-// ---------------------------------------------------------------- events
-
-function clock(t) {
-  t = Math.max(0, Math.floor(t));
-  return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, "0")}`;
-}
-
-function teamOf(name) {
-  const troop = (state.header?.troops || []).find((x) => x.name === name);
-  return troop ? troop.team : null;
-}
-
-function short(name) { return (name || "?").split("@")[0]; }
-
-function describe(e) {
-  switch (e.kind) {
-    case "died": {
-      const by = state.lastHitBy[short(e.troop)];
-      return [`☠ ${short(e.troop)}${by ? " killed by " + short(by) : " died"}`, "kill"];
-    }
-    case "flag_taken": return [`⚑ ${short(e.troop)} took the flag`, "flag"];
-    case "flag_dropped": return [`⚑ ${short(e.troop)} dropped the flag`, "flag"];
-    case "flag_returned": return [`⚑ ${short(e.troop)} returned the flag`, "flag"];
-    case "pack_taken": return [`${short(e.troop)} took ${e.type === PACK_MEDIC ? "a medic" : "an ammo"} pack`, ""];
-    case "finished": return [`Game over: ${winnerName(e.winner)} (${e.reason})`, "flag"];
-    default: return null;
-  }
-}
-
-function winnerName(team) {
-  if (team === null || team === undefined) return "nobody wins";
-  return (TEAMS[team] ? TEAMS[team].key.toUpperCase() : `team ${team}`) + " wins";
-}
-
-function handleEvents(frame) {
+function processFrame(frame, withEffects) {
+  const start = frame.t - frameDt();
+  const byName = new Map(frame.agents.map((a) => [a.name, a]));
+  const posOf = (name) => { const a = byName.get(name); return a ? [a.position[0], a.position[2]] : null; };
+  let shotIndex = 0;
   for (const e of frame.events || []) {
-    if (e.kind === "hit" && e.by) state.lastHitBy[short(e.troop)] = e.by;
-    if (e.kind === "shot") state.shots.push({ troop: short(e.troop), target: e.target, t: frame.t, hit: !!e.victim });
-    const text = describe(e);
-    if (text) state.events.push({ t: frame.t, text: text[0], cls: text[1] });
+    const who = short(e.troop);
+    switch (e.kind) {
+      case "shot": {
+        if (!withEffects) break;
+        const victim = e.victim ? short(e.victim) : null;
+        const base = start + (shotIndex++ % 5) * 0.012;
+        for (let k = 0; k < (e.shots || 1); k++) {
+          const t0 = base + k * 0.04;
+          let end = [e.target[0], e.target[2]];
+          if (!victim) {  // a miss: the bullet goes past the target
+            const from = posOf(who) || end;
+            const ang = Math.atan2(end[1] - from[1], end[0] - from[0]) + (hash(`${who}${frame.t}${k}`) - 0.5) * 0.18;
+            const dist = Math.hypot(end[0] - from[0], end[1] - from[1]) + cell() * 0.8;
+            end = [from[0] + Math.cos(ang) * dist, from[1] + Math.sin(ang) * dist];
+          }
+          const team = state.teamOf[who];
+          state.fx.push({ kind: "flash", t0, dur: 0.07, from: who });
+          state.fx.push({ kind: "tracer", t0, dur: 0.13, from: who, fromPos: posOf(who), to: victim, end, team });
+          state.fx.push({ kind: victim ? "hit" : "miss", t0: t0 + 0.13, dur: victim ? 0.38 : 0.3,
+                          at: victim, pos: victim ? posOf(victim) || end : end, seed: hash(`${frame.t}${who}${k}`) });
+        }
+        break;
+      }
+      case "hit":
+        if (e.by) state.lastHitBy[who] = short(e.by);
+        if (withEffects) {
+          // one number per troop while it keeps being hit
+          const old = state.fx.find((f) => f.kind === "text" && f.at === who && start + 0.15 - f.t0 < 0.45);
+          if (old) { old.damage += e.damage; old.text = `-${old.damage}`; }
+          else state.fx.push({ kind: "text", t0: start + 0.15, dur: 0.9, at: who, pos: posOf(who),
+                               damage: e.damage, text: `-${e.damage}`, color: "#ff6b5e" });
+        }
+        break;
+      case "died":
+        if (withEffects) state.fx.push({ kind: "skull", t0: start + 0.15, dur: 1.5, pos: posOf(who) });
+        addFeed(frame.t, "kill", killText(who));
+        break;
+      case "flag_taken": addFeed(frame.t, "flag", `${name(who)} <span class="ic">⚑</span> took the flag`); break;
+      case "flag_dropped": addFeed(frame.t, "flag", `${name(who)} dropped the flag`); break;
+      case "flag_returned": addFeed(frame.t, "flag", `${name(who)} returned the flag`); break;
+      case "pack_taken":
+        addFeed(frame.t, "", `${name(who)} took ${e.type === PACK_MEDIC ? "a medic" : "an ammo"} pack`);
+        break;
+      case "finished":
+        addFeed(frame.t, "end", `🏆 ${winnerText(e.winner)} — ${escapeHtml(e.reason)}`);
+        break;
+    }
   }
-  if (state.events.length > 200) state.events.splice(0, state.events.length - 200);
+}
+
+function name(troop) {
+  const team = state.teamOf[troop];
+  return `<span class="n${team || 0}">${escapeHtml(troop)}</span>`;
+}
+
+function killText(victim) {
+  const killer = state.lastHitBy[victim];
+  return killer ? `${name(killer)}<span class="ic">☠</span>${name(victim)}` : `${name(victim)} died`;
+}
+
+function winnerText(team) {
+  return team === null || team === undefined ? "Draw" : `${(TEAMS[team]?.name || "Team " + team).toUpperCase()} wins`;
+}
+
+function addFeed(t, cls, html) {
+  state.feed.push({ t, cls, html, fresh: true });
+  if (state.feed.length > 300) state.feed.splice(0, state.feed.length - 300);
+  state.feedDirty = true;
 }
 
 function renderFeed() {
-  const ol = $("events");
-  ol.innerHTML = "";
-  for (const e of state.events.slice(-60).reverse()) {
-    const li = document.createElement("li");
-    li.className = e.cls;
-    li.innerHTML = `<span class="t">${clock(e.t)}</span>`;
-    li.appendChild(document.createTextNode(e.text));
-    ol.appendChild(li);
-  }
+  if (!state.feedDirty) return;
+  state.feedDirty = false;
+  const items = state.feed.slice(-80).reverse();
+  $("events").innerHTML = items.length
+    ? items.map((e) => `<li class="${e.cls}${e.fresh ? " new" : ""}"><span class="t">${clock(e.t)}</span><span>${e.html}</span></li>`).join("")
+    : '<li class="empty">Nothing yet</li>';
+  for (const e of state.feed) e.fresh = false;
 }
 
-// ---------------------------------------------------------------- side panel
-
-function renderTeams(world) {
-  for (const team of [100, 200]) {
-    const ul = $(`troops-${team}`);
-    const troops = world.agents.filter((a) => a.team === team);
-    $(`alive-${team}`).textContent = `${troops.filter((a) => a.health > 0).length}/${troops.length}`;
-    ul.innerHTML = troops.map((a) => `
-      <li class="troop${a.health > 0 ? "" : " dead"}">
-        <span class="cls">${CLASS_LETTER[a.type] || "?"}</span>
-        <span class="name">${a.name}${a.carrying ? '<span class="flag">⚑</span>' : ""}</span>
-        <span class="bars"><span class="bar h"><i style="width:${a.health}%"></i></span>
-        <span class="bar a"><i style="width:${a.ammo}%"></i></span></span>
-      </li>`).join("");
+// Process the events of every frame up to the current time.
+function catchUp() {
+  const frames = state.frames, dt = frameDt();
+  while (state.seen < frames.length && frames[state.seen].t - dt <= state.time) {
+    const f = frames[state.seen];
+    processFrame(f, state.time - (f.t - dt) < 0.6);  // no effects for frames long gone (seek)
+    state.seen++;
   }
+  state.fx = state.fx.filter((x) => state.time < x.t0 + x.dur && state.time > x.t0 - 2);
 }
 
 // ---------------------------------------------------------------- drawing
 
 function draw(world, now) {
   const [w, h] = state.header.map.size;
-  ctx.clearRect(0, 0, w * scale, h * scale);
   if (!background) drawBackground();
-  ctx.drawImage(background, 0, 0, w * scale, h * scale);
+  ctx.clearRect(0, 0, px(w), px(h));
+  ctx.drawImage(background, 0, 0, px(w), px(h));
   const show = { names: $("show-names").checked, bars: $("show-bars").checked,
                  fov: $("show-fov").checked, shots: $("show-shots").checked };
-  const rules = state.header.rules || {};
-  const unit = state.header.map.scale;  // map units per cell
-  const frameIndex = Math.floor(now * 8) % 8 + 1;
+  const C = px(cell());
+  const anim = Math.floor(now * 9) % 8 + 1;
+  const agents = new Map(world.agents.map((a) => [a.name, a]));
 
+  if (show.fov) drawCones(world);
+
+  // packs and the flag
   for (const p of world.packs) {
     const [x, , z] = p.position;
-    if (p.type === PACK_FLAG) {
-      drawFlag(x, z, frameIndex);
-    } else {
-      const img = image(p.type === PACK_MEDIC ? "medpack2.png" : "ammopack.png");
-      const s = unit * 1.1 * scale;
-      if (ready(img)) ctx.drawImage(img, x * scale - s / 2, z * scale - s / 2, s, s);
-    }
+    if (p.type === PACK_FLAG) continue;  // drawn over the troops, see below
+    const img = image(p.type === PACK_MEDIC ? "medpack2.png" : "ammopack.png");
+    const s = C * 1.05, bob = Math.sin(now * 3 + p.id) * C * 0.05;
+    ctx.fillStyle = "rgba(0,0,0,0.3)";
+    ctx.beginPath(); ctx.ellipse(px(x), px(z) + s * 0.35, s * 0.42, s * 0.16, 0, 0, 2 * Math.PI); ctx.fill();
+    if (ready(img)) drawImageContain(ctx, img, px(x) - s / 2, px(z) - s / 2 + bob, s, s, 1);
   }
 
-  if (show.fov) {
-    const radius = (rules.view_radius || 50) * scale, half = rules.view_angle || 1;
-    for (const a of world.agents) {
-      if (a.health <= 0 || (!a.heading[0] && !a.heading[2])) continue;
-      const angle = Math.atan2(a.heading[2], a.heading[0]);
-      ctx.fillStyle = (TEAMS[a.team] || {}).fov || "rgba(255,255,0,.12)";
-      ctx.beginPath();
-      ctx.moveTo(a.position[0] * scale, a.position[2] * scale);
-      ctx.arc(a.position[0] * scale, a.position[2] * scale, radius, angle - half, angle + half);
-      ctx.closePath(); ctx.fill();
-    }
+  // graves first, then the living
+  const sorted = [...world.agents].sort((a, b) => (a.health > 0) - (b.health > 0));
+  for (const a of sorted) drawTroop(a, C, anim, now, show);
+
+  // the flag on the ground, over the troops that guard it
+  const flag = world.packs.find((p) => p.type === PACK_FLAG);
+  if (flag && !world.agents.some((a) => a.carrying && a.health > 0)) {
+    drawFlag(px(flag.position[0]), px(flag.position[2]), anim, 1, now);
   }
 
-  if (show.shots) {
-    const byName = new Map(world.agents.map((a) => [a.name, a]));
-    state.shots = state.shots.filter((s) => world.t - s.t < SHOT_SECONDS && world.t >= s.t);
-    for (const s of state.shots) {
-      const shooter = byName.get(s.troop);
-      if (!shooter) continue;
-      ctx.strokeStyle = s.hit ? "rgba(255,230,120,.95)" : "rgba(255,255,255,.45)";
-      ctx.lineWidth = s.hit ? 2 : 1;
-      ctx.beginPath();
-      ctx.moveTo(shooter.position[0] * scale, shooter.position[2] * scale);
-      ctx.lineTo(s.target[0] * scale, s.target[2] * scale);
-      ctx.stroke();
-    }
-  }
+  if (show.shots) drawEffects(agents, C);
+  else drawEffects(agents, C, ["text", "skull"]);
+}
 
+function drawCones(world) {
+  const r = state.header.rules || {};
+  const radius = px(r.view_radius || 50), half = r.view_angle || 1;
   for (const a of world.agents) {
-    const x = a.position[0] * scale, z = a.position[2] * scale;
+    if (a.health <= 0 || (!a.heading[0] && !a.heading[2])) continue;
     const team = TEAMS[a.team];
-    if (a.health <= 0) {
-      const grave = image(`grave_${team ? team.key : "allied"}1.png`);
-      const s = unit * 1.2 * scale;
-      if (ready(grave)) ctx.drawImage(grave, x - s / 2, z - s / 2, s, s);
-      continue;
-    }
-    const moving = a.velocity[0] || a.velocity[2];
-    const name = `${CLASS_NAMES[a.type] || "soldier"}_${team ? team.key : "allied"}${moving ? frameIndex : 1}.png`;
-    const img = image(name);
-    const height = unit * 2.0 * scale;
-    ctx.save();
-    ctx.translate(x, z);
-    if (a.heading[0] || a.heading[2]) ctx.rotate(Math.atan2(a.heading[2], a.heading[0]) + Math.PI / 2);
-    if (ready(img) && team) {
-      const width = height * img.naturalWidth / img.naturalHeight;
-      ctx.drawImage(img, -width / 2, -height / 2, width, height);
-    } else {
-      ctx.fillStyle = team ? team.color : "#ff0";
-      ctx.beginPath(); ctx.arc(0, 0, unit * 0.6 * scale, 0, 2 * Math.PI); ctx.fill();
-    }
-    ctx.restore();
-    if (a.carrying) drawFlag(x / scale + unit * 0.8, z / scale - unit * 0.8, frameIndex, 0.7);
-    if (show.bars) {
-      const bw = unit * 1.6 * scale, top = z + height / 2 + 1;
-      ctx.fillStyle = "#300"; ctx.fillRect(x - bw / 2, top, bw, 3);
-      ctx.fillStyle = "#4cc38a"; ctx.fillRect(x - bw / 2, top, bw * a.health / 100, 3);
-      ctx.fillStyle = "#333"; ctx.fillRect(x - bw / 2, top + 4, bw, 2);
-      ctx.fillStyle = "#c9ced6"; ctx.fillRect(x - bw / 2, top + 4, bw * a.ammo / 100, 2);
-    }
-    if (show.names) {
-      ctx.font = "11px system-ui, sans-serif";
-      ctx.textAlign = "center";
-      ctx.lineWidth = 3; ctx.strokeStyle = "rgba(0,0,0,.7)";
-      ctx.strokeText(a.name, x, z - height / 2 - 3);
-      ctx.fillStyle = team ? team.color : "#fff";
-      ctx.fillText(a.name, x, z - height / 2 - 3);
-    }
+    const x = px(a.position[0]), z = px(a.position[2]);
+    const ang = Math.atan2(a.heading[2], a.heading[0]);
+    const g = ctx.createRadialGradient(x, z, 0, x, z, radius);
+    g.addColorStop(0, `rgba(${team?.rgb || "255,255,0"}, 0.22)`);
+    g.addColorStop(1, `rgba(${team?.rgb || "255,255,0"}, 0.02)`);
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.moveTo(x, z); ctx.arc(x, z, radius, ang - half, ang + half); ctx.closePath(); ctx.fill();
   }
 }
 
-function drawFlag(x, z, index, size = 1) {
+function drawTroop(a, C, anim, now, show) {
+  const x = px(a.position[0]), z = px(a.position[2]);
+  const team = TEAMS[a.team] || TEAMS[100];
+  if (a.health <= 0) {
+    const grave = image(`grave_${team.key}1.png`);
+    ctx.globalAlpha = 0.85;
+    if (ready(grave)) drawImageContain(ctx, grave, x - C * 0.6, z - C * 0.6, C * 1.2, C * 1.2, 1);
+    ctx.globalAlpha = 1;
+    return;
+  }
+  const size = C * 2.0;
+  const hit = state.fx.some((f) => f.kind === "hit" && f.at === a.name && state.time >= f.t0 && state.time < f.t0 + 0.18);
+
+  // ground ring in the team colour
+  ctx.fillStyle = "rgba(0,0,0,0.32)";
+  ctx.beginPath(); ctx.ellipse(x + C * 0.12, z + C * 0.18, C * 0.62, C * 0.5, 0, 0, 2 * Math.PI); ctx.fill();
+  ctx.strokeStyle = hit ? "rgba(255,80,60,0.95)" : `rgba(${team.rgb}, 0.95)`;
+  ctx.lineWidth = Math.max(1.5, C * 0.14);
+  ctx.beginPath(); ctx.arc(x, z, C * 0.62, 0, 2 * Math.PI); ctx.stroke();
+  if (hit) {
+    ctx.fillStyle = "rgba(255,60,40,0.35)";
+    ctx.beginPath(); ctx.arc(x, z, C * 0.75, 0, 2 * Math.PI); ctx.fill();
+  }
+  if (state.hover === a.name || a.carrying) {
+    const pulse = 0.5 + 0.5 * Math.sin(now * 6);
+    ctx.strokeStyle = a.carrying ? `rgba(242,184,75,${0.5 + 0.5 * pulse})` : `rgba(255,255,255,${0.4 + 0.5 * pulse})`;
+    ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(x, z, C * (0.95 + 0.12 * pulse), 0, 2 * Math.PI); ctx.stroke();
+  }
+
+  // the soldier, turned to its heading
+  const moving = a.velocity[0] || a.velocity[2];
+  const img = image(`${CLASSES[a.type]?.[0] || "soldier"}_${team.key}${moving ? anim : 1}.png`);
+  ctx.save();
+  ctx.translate(x, z);
+  if (a.heading[0] || a.heading[2]) ctx.rotate(Math.atan2(a.heading[2], a.heading[0]) + Math.PI / 2);
+  if (ready(img)) {
+    const w = size * img.naturalWidth / img.naturalHeight;
+    ctx.drawImage(img, -w / 2, -size / 2, w, size);
+  } else {
+    ctx.fillStyle = team.color;
+    ctx.beginPath(); ctx.arc(0, 0, C * 0.5, 0, 2 * Math.PI); ctx.fill();
+  }
+  ctx.restore();
+
+  if (a.carrying) drawFlag(x + C * 0.55, z - C * 0.35, anim, 0.65, now);
+
+  let top = z - C * 1.05;
+  if (show.bars) {
+    const bw = C * 1.7, bh = Math.max(2.5, C * 0.2);
+    roundRect(x - bw / 2 - 1, top - bh - 1, bw + 2, bh * 2 + 3, 2, "rgba(0,0,0,0.6)");
+    roundRect(x - bw / 2, top - bh, bw * a.health / 100, bh, 1.5, healthColor(a.health));
+    roundRect(x - bw / 2, top + 1, bw * a.ammo / 100, bh * 0.7, 1, "#d0d5dc");
+    top -= bh + 3;
+  }
+  if (show.names) {
+    const fs = clamp(C * 0.48, 9, 12);
+    ctx.font = `600 ${fs}px Inter, system-ui, sans-serif`;
+    ctx.textAlign = "center";
+    const tw = ctx.measureText(a.name).width;
+    roundRect(x - tw / 2 - 4, top - fs - 3, tw + 8, fs + 4, 4, "rgba(10,12,16,0.72)");
+    ctx.fillStyle = team.color;
+    ctx.fillText(a.name, x, top - 3);
+  }
+}
+
+function roundRect(x, y, w, h, r, fill) {
+  if (w <= 0) return;
+  ctx.fillStyle = fill;
+  ctx.beginPath();
+  if (ctx.roundRect) ctx.roundRect(x, y, w, h, Math.min(r, w / 2, h / 2)); else ctx.rect(x, y, w, h);
+  ctx.fill();
+}
+
+function drawFlag(x, z, index, size, now) {
   const img = image(`flag_${index}.png`);
-  const unit = state.header.map.scale;
-  const h = unit * 2.2 * size * scale;
+  const h = px(cell()) * 2.3 * size;
+  const glow = ctx.createRadialGradient(x, z, 0, x, z, h * 0.7);
+  glow.addColorStop(0, `rgba(242,184,75,${0.35 + 0.15 * Math.sin(now * 4)})`);
+  glow.addColorStop(1, "rgba(242,184,75,0)");
+  ctx.fillStyle = glow;
+  ctx.beginPath(); ctx.arc(x, z, h * 0.7, 0, 2 * Math.PI); ctx.fill();
   if (ready(img)) {
     const w = h * img.naturalWidth / img.naturalHeight;
-    ctx.drawImage(img, x * scale - w / 2, z * scale - h, w, h);
+    ctx.drawImage(img, x - w * 0.2, z - h, w, h);
   } else {
-    ctx.fillStyle = "#e3b341"; ctx.fillRect(x * scale - 3, z * scale - h, 6, h);
+    ctx.fillStyle = GOLD; ctx.fillRect(x - 2, z - h, 4, h);
   }
 }
 
-// ---------------------------------------------------------------- loop
-
-let lastPanel = 0;
-function tick(nowMs) {
-  requestAnimationFrame(tick);
-  if (!state.header || !state.frames.length) return;
-  const now = nowMs / 1000;
-  if (state.mode === "replay") {
-    if (state.lastWall !== null && state.playing) state.time += (now - state.lastWall) * state.speed;
-    const end = state.frames[state.frames.length - 1].t;
-    if (state.time >= end) { state.time = end; setPlaying(false); }
-  } else {
-    // live: a little behind the last frame, to interpolate between two frames
-    const last = state.frames[state.frames.length - 1];
-    const arrived = state.liveTimes[state.liveTimes.length - 1] || now;
-    state.time = Math.min(last.t, last.t - 0.1 + (now - arrived));
-  }
-  state.lastWall = now;
-  const world = sample(state.time);
-  // events up to the current time
-  while (state.seenEvents < state.frames.length && state.frames[state.seenEvents].t <= state.time) {
-    handleEvents(state.frames[state.seenEvents]);
-    state.seenEvents++;
-  }
-  draw(world, now);
-  $("clock").textContent = clock(world.t);
-  if (now - lastPanel > 0.25) {
-    lastPanel = now;
-    renderTeams(world);
-    renderFeed();
-    if (state.mode === "replay") {
-      const end = state.frames[state.frames.length - 1].t || 1;
-      $("seek").value = Math.round(1000 * state.time / end);
-      $("seek-time").textContent = `${clock(state.time)} / ${clock(end)}`;
+function drawEffects(agents, C, only) {
+  const t = state.time;
+  const where = (name, fallback) => {
+    const a = name && agents.get(name);
+    return a ? [a.position[0], a.position[2]] : fallback;
+  };
+  for (const f of state.fx) {
+    if (only && !only.includes(f.kind)) continue;
+    const p = (t - f.t0) / f.dur;
+    if (p < 0 || p > 1) continue;
+    switch (f.kind) {
+      case "flash": {
+        const a = agents.get(f.from);
+        if (!a) break;
+        const ang = Math.atan2(a.heading[2], a.heading[0]);
+        const x = px(a.position[0]) + Math.cos(ang) * C * 0.95, z = px(a.position[2]) + Math.sin(ang) * C * 0.95;
+        const r = C * (0.55 + 0.35 * (1 - p));
+        const g = ctx.createRadialGradient(x, z, 0, x, z, r);
+        g.addColorStop(0, `rgba(255,255,230,${1 - p})`);
+        g.addColorStop(0.35, `rgba(255,200,80,${0.85 * (1 - p)})`);
+        g.addColorStop(1, "rgba(255,140,0,0)");
+        ctx.fillStyle = g;
+        ctx.beginPath(); ctx.arc(x, z, r, 0, 2 * Math.PI); ctx.fill();
+        break;
+      }
+      case "tracer": {
+        const from = where(f.from, f.fromPos);
+        const end = f.to ? where(f.to, f.end) : f.end;
+        if (!from) break;
+        const ang = Math.atan2(end[1] - from[1], end[0] - from[0]);
+        const sx = px(from[0]) + Math.cos(ang) * C * 0.9, sz = px(from[1]) + Math.sin(ang) * C * 0.9;
+        const ex = px(end[0]), ez = px(end[1]);
+        const head = Math.min(1, p * 1.15), tail = Math.max(0, head - 0.45);
+        const hx = lerp(sx, ex, head), hz = lerp(sz, ez, head);
+        const tx = lerp(sx, ex, tail), tz = lerp(sz, ez, tail);
+        const rgb = TEAMS[f.team]?.tracer || "255,230,150";
+        const g = ctx.createLinearGradient(tx, tz, hx, hz);
+        g.addColorStop(0, `rgba(${rgb},0)`);
+        g.addColorStop(1, `rgba(${rgb},0.95)`);
+        ctx.lineCap = "round";
+        ctx.strokeStyle = g; ctx.lineWidth = Math.max(2, C * 0.26);
+        ctx.beginPath(); ctx.moveTo(tx, tz); ctx.lineTo(hx, hz); ctx.stroke();
+        ctx.strokeStyle = "rgba(255,255,255,0.95)"; ctx.lineWidth = Math.max(1, C * 0.09);
+        ctx.beginPath(); ctx.moveTo(lerp(tx, hx, 0.6), lerp(tz, hz, 0.6)); ctx.lineTo(hx, hz); ctx.stroke();
+        ctx.lineCap = "butt";
+        break;
+      }
+      case "hit": {
+        const pos = where(f.at, f.pos);
+        if (!pos) break;
+        const x = px(pos[0]), z = px(pos[1]);
+        ctx.strokeStyle = `rgba(255,70,50,${0.9 * (1 - p)})`;
+        ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.arc(x, z, C * (0.4 + 0.9 * p), 0, 2 * Math.PI); ctx.stroke();
+        for (let i = 0; i < 7; i++) {
+          const a = (i / 7) * 2 * Math.PI + f.seed * 6;
+          const d = C * (0.3 + 1.1 * p) * (0.7 + 0.3 * ((i * 37 + f.seed * 100) % 1));
+          ctx.fillStyle = `rgba(${i % 2 ? "255,90,60" : "255,200,120"},${1 - p})`;
+          ctx.beginPath(); ctx.arc(x + Math.cos(a) * d, z + Math.sin(a) * d, Math.max(1, C * 0.12 * (1 - p)), 0, 2 * Math.PI); ctx.fill();
+        }
+        break;
+      }
+      case "miss": {
+        const x = px(f.pos[0]), z = px(f.pos[1]);
+        ctx.fillStyle = `rgba(220,210,190,${0.45 * (1 - p)})`;
+        ctx.beginPath(); ctx.arc(x, z, C * (0.15 + 0.45 * p), 0, 2 * Math.PI); ctx.fill();
+        for (let i = 0; i < 4; i++) {
+          const a = f.seed * 7 + i * 1.6;
+          ctx.fillStyle = `rgba(255,230,160,${1 - p})`;
+          ctx.fillRect(x + Math.cos(a) * C * 0.6 * p, z + Math.sin(a) * C * 0.6 * p, 1.5, 1.5);
+        }
+        break;
+      }
+      case "text": {
+        const pos = where(f.at, f.pos);
+        if (!pos) break;
+        const fs = clamp(C * 0.62, 10, 15);
+        ctx.font = `800 ${fs}px Inter, system-ui, sans-serif`;
+        ctx.textAlign = "center";
+        const x = px(pos[0]) + C * 0.7, z = px(pos[1]) - C * (1.1 + 1.4 * p);
+        ctx.globalAlpha = p < 0.7 ? 1 : (1 - p) / 0.3;
+        ctx.lineWidth = 3; ctx.strokeStyle = "rgba(0,0,0,0.75)";
+        ctx.strokeText(f.text, x, z);
+        ctx.fillStyle = f.color; ctx.fillText(f.text, x, z);
+        ctx.globalAlpha = 1;
+        break;
+      }
+      case "skull": {
+        if (!f.pos) break;
+        const fs = clamp(C * 1.1, 14, 26);
+        ctx.font = `${fs}px system-ui, sans-serif`;
+        ctx.textAlign = "center";
+        ctx.globalAlpha = p < 0.6 ? 1 : (1 - p) / 0.4;
+        ctx.fillStyle = "#fff";
+        ctx.fillText("☠", px(f.pos[0]), px(f.pos[1]) - C * (1.2 + 1.2 * p));
+        ctx.globalAlpha = 1;
+        break;
+      }
     }
   }
+}
+
+// ---------------------------------------------------------------- side panel and header
+
+const rows = new Map();  // troop name -> its <li>
+
+function buildTeams(world) {
+  for (const team of [100, 200]) {
+    const ul = $(`troops-${team}`);
+    ul.innerHTML = "";
+    for (const a of world.agents.filter((x) => x.team === team)) {
+      const [cls, letter] = CLASSES[a.type] || CLASSES[0];
+      const li = document.createElement("li");
+      li.className = "troop";
+      li.innerHTML = `<span class="icon" style="background-image:url('/assets/${cls}_${TEAMS[team].key}1.png')"><b>${letter}</b></span>
+        <span class="name">${escapeHtml(a.name)}</span>
+        <span class="bars"><span class="bar h"><i></i></span><span class="bar a"><i></i></span></span>`;
+      li.onmouseenter = () => { state.hover = a.name; };
+      li.onmouseleave = () => { state.hover = null; };
+      ul.appendChild(li);
+      rows.set(a.name, li);
+    }
+  }
+}
+
+function updatePanel(world) {
+  if (rows.size !== world.agents.length) buildTeams(world);
+  for (const a of world.agents) {
+    const li = rows.get(a.name);
+    if (!li) continue;
+    li.classList.toggle("dead", a.health <= 0);
+    li.classList.toggle("carrier", !!a.carrying && a.health > 0);
+    const [h, am] = li.querySelectorAll(".bar i");
+    h.style.width = `${a.health}%`;
+    h.style.background = healthColor(a.health);
+    am.style.width = `${a.ammo}%`;
+    li.title = `${a.name}: health ${a.health}, ammo ${a.ammo}`;
+  }
+  for (const team of [100, 200]) {
+    const troops = world.agents.filter((a) => a.team === team);
+    const alive = troops.filter((a) => a.health > 0).length;
+    $(`alive-${team}`).textContent = alive;
+    $(`count-${team}`).textContent = `${alive}/${troops.length}`;
+    $(`pips-${team}`).innerHTML = troops.map((a) => `<i class="${a.health > 0 ? "" : "dead"}"></i>`).join("");
+  }
+  const flagEl = $("flag-state");
+  const carrier = world.agents.find((a) => a.carrying && a.health > 0);
+  const flag = world.packs.find((p) => p.type === PACK_FLAG);
+  const home = state.header.map.target;
+  if (carrier) {
+    flagEl.textContent = `⚑ Carried by ${carrier.name}`;
+    flagEl.className = "flagstate carried";
+  } else if (flag && home && Math.hypot(flag.position[0] - home[0], flag.position[2] - home[1]) > 2) {
+    flagEl.textContent = "⚑ Dropped";
+    flagEl.className = "flagstate";
+  } else {
+    flagEl.textContent = flag || !home ? "⚑ At its base" : "⚑ —";
+    flagEl.className = "flagstate";
+  }
+  const total = state.header.rules.match_time || 1;
+  $("progress").style.width = `${clamp(100 * world.t / total, 0, 100)}%`;
 }
 
 function setHeader(header) {
   state.header = header;
+  state.teamOf = Object.fromEntries((header.troops || []).map((t) => [t.name, t.team]));
   $("map-name").textContent = header.map_name;
   $("mode-name").textContent = header.mode.replace(/_/g, " ");
   $("match-time").textContent = clock(header.rules.match_time);
+  rows.clear();
   fit();
 }
 
@@ -362,83 +642,172 @@ function showResult(result) {
   status.textContent = "finished";
   if (!result) return;
   const banner = $("banner");
-  banner.innerHTML = `${winnerName(result.winner)}<small>${result.reason} · ${clock(result.time)}</small>`;
-  banner.classList.remove("hidden");
+  const team = TEAMS[result.winner];
+  banner.className = "banner";
+  banner.innerHTML = `<div class="trophy">${team ? "🏆" : "🤝"}</div>
+    <div class="who ${team ? team.key : ""}">${winnerText(result.winner)}</div>
+    <small>${escapeHtml(result.reason)} · ${clock(result.time)}</small>`;
 }
+
+function showError(text) {
+  $("loading").classList.add("hidden");
+  const banner = $("banner");
+  banner.className = "banner error";
+  banner.innerHTML = `<div class="who">Cannot show the match</div><small>${escapeHtml(text)}</small>`;
+}
+
+// ---------------------------------------------------------------- the loop
+
+let lastPanel = 0;
+function tick(nowMs) {
+  requestAnimationFrame(tick);
+  if (!state.header || !state.frames.length) return;
+  const now = nowMs / 1000;
+  const last = state.frames[state.frames.length - 1];
+  if (state.mode === "replay") {
+    if (state.lastWall !== null && state.playing) state.time += (now - state.lastWall) * state.speed;
+    if (state.time >= last.t) {
+      state.time = last.t;
+      if (state.playing) { setPlaying(false); if (state.result) showResult(state.result); }
+    }
+  } else {
+    // live: one frame behind the newest, to interpolate between two frames
+    state.time = clamp(last.t - frameDt() + (now - state.arrived), state.frames[0].t, last.t);
+  }
+  state.lastWall = now;
+  catchUp();
+  const world = sample(state.time);
+  draw(world, now);
+  $("loading").classList.add("hidden");
+  $("clock").textContent = clock(world.t);
+  if (now - lastPanel > 0.2) {
+    lastPanel = now;
+    updatePanel(world);
+    renderFeed();
+    if (state.mode === "replay") {
+      $("seek").value = Math.round(1000 * state.time / (last.t || 1));
+      $("seek-time").textContent = `${clock(state.time)} / ${clock(last.t)}`;
+    }
+  }
+}
+
+// ---------------------------------------------------------------- replay
 
 function setPlaying(playing) {
   state.playing = playing;
-  $("play").textContent = playing ? "❚❚" : "▶";
+  $("play").classList.toggle("playing", playing);
 }
 
-// Replay: restart the event feed when seeking backwards.
 function seekTo(t) {
-  state.time = t;
-  state.events = []; state.shots = []; state.seenEvents = 0; state.lastHitBy = {};
-  $("banner").classList.add("hidden");
+  const end = state.frames[state.frames.length - 1].t;
+  state.time = clamp(t, 0, end);
+  if (state.time < end) $("banner").className = "banner hidden";
+  // Start the events again from the beginning (fast, and keeps the feed right)
+  state.feed = []; state.fx = []; state.seen = 0; state.lastHitBy = {}; state.feedDirty = true;
+}
+
+function buildMarkers() {
+  const end = state.frames[state.frames.length - 1].t || 1;
+  const marks = [];
+  for (const f of state.frames) {
+    for (const e of f.events || []) {
+      if (e.kind === "died") marks.push(`<i class="k${state.teamOf[short(e.troop)] || 0}" style="left:${100 * f.t / end}%" title="${clock(f.t)} ${escapeHtml(short(e.troop))}"></i>`);
+      else if (e.kind === "flag_taken") marks.push(`<i class="flag" style="left:${100 * f.t / end}%" title="${clock(f.t)} flag taken"></i>`);
+    }
+  }
+  $("markers").innerHTML = marks.join("");
 }
 
 async function startReplay() {
   const status = $("status");
-  status.className = "status replay"; status.textContent = "loading replay…";
-  const text = await (await fetch("/api/replay")).text();
+  status.className = "status replay"; status.textContent = "loading…";
+  let text;
+  try {
+    const response = await fetch("/api/replay");
+    if (!response.ok) throw new Error(`${response.status} ${await response.text()}`);
+    text = await response.text();
+  } catch (err) {
+    showError(`the replay could not be loaded (${err.message})`);
+    return;
+  }
   for (const line of text.split("\n")) {
-    if (!line) continue;
+    if (!line.trim()) continue;
     const item = JSON.parse(line);
     if (item.format) setHeader(item);
     else if (item.frame) state.frames.push(item.frame);
     else if ("result" in item) state.result = item.result;
   }
+  if (!state.header || !state.frames.length) { showError("the replay has no frames"); return; }
   status.textContent = "replay";
   $("controls").classList.remove("hidden");
+  fit();
+  buildMarkers();
   $("play").onclick = () => {
     const end = state.frames[state.frames.length - 1].t;
     if (!state.playing && state.time >= end) seekTo(0);
+    if (!state.playing) $("banner").className = "banner hidden";
     setPlaying(!state.playing);
   };
-  $("speed").onchange = (e) => { state.speed = parseFloat(e.target.value); };
-  $("seek").oninput = (e) => {
-    const end = state.frames[state.frames.length - 1].t;
-    seekTo(end * e.target.value / 1000);
-  };
+  for (const b of document.querySelectorAll("#speeds button")) {
+    b.onclick = () => {
+      state.speed = parseFloat(b.dataset.speed);
+      document.querySelectorAll("#speeds button").forEach((x) => x.classList.toggle("on", x === b));
+    };
+  }
+  $("seek").oninput = (e) => seekTo(state.frames[state.frames.length - 1].t * e.target.value / 1000);
   document.addEventListener("keydown", (e) => {
     if (e.code === "Space") { e.preventDefault(); $("play").click(); }
+    else if (e.code === "ArrowRight") seekTo(state.time + 5);
+    else if (e.code === "ArrowLeft") seekTo(state.time - 5);
   });
   state.time = 0;
   setPlaying(true);
-  const end = state.frames.length ? state.frames[state.frames.length - 1] : null;
-  if (end) {
-    const check = setInterval(() => {
-      if (state.time >= end.t && state.result) { showResult(state.result); clearInterval(check); }
-    }, 300);
-  }
 }
+
+// ---------------------------------------------------------------- live
 
 function startLive() {
   const status = $("status");
   const url = `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`;
   const ws = new WebSocket(url);
-  ws.onopen = () => { status.className = "status"; status.textContent = "waiting for the match"; };
+  ws.onopen = () => {
+    status.className = "status"; status.textContent = "waiting";
+    $("loading").textContent = "Waiting for the match to start…";
+  };
   ws.onmessage = (msg) => {
     const data = JSON.parse(msg.data);
     if (data.type === "header") setHeader(data.header);
     else if (data.type === "frame") {
-      if (!state.result) { status.className = "status live"; status.textContent = "● live"; }
-      addFrame(data.frame);
-      state.liveTimes.push(performance.now() / 1000);
-      if (state.liveTimes.length > 10) state.liveTimes.shift();
+      if (!state.result) { status.className = "status live"; status.textContent = "live"; }
+      state.frames.push(data.frame);
+      if (state.frames.length > 600) {  // keep the last minute
+        state.frames.splice(0, 300);
+        state.seen = Math.max(0, state.seen - 300);
+      }
+      state.arrived = performance.now() / 1000;
     } else if (data.type === "end") showResult(data.result);
   };
   ws.onclose = () => {
-    if (!state.result) { status.className = "status"; status.textContent = "disconnected"; }
+    if (state.result) return;
+    status.className = "status"; status.textContent = "reconnecting…";
+    setTimeout(startLive, 2000);
   };
 }
 
+// ---------------------------------------------------------------- start
+
 async function main() {
-  preload();
   window.addEventListener("resize", fit);
-  const mode = (await (await fetch("/api/mode")).json()).mode;
+  const assets = preload();
+  let mode;
+  try {
+    mode = (await (await fetch("/api/mode")).json()).mode;
+  } catch (err) {
+    showError(`the viewer server does not answer (${err.message})`);
+    return;
+  }
   state.mode = mode;
+  await assets;  // the map is drawn once its pictures are here
   if (mode === "replay") await startReplay(); else startLive();
   requestAnimationFrame(tick);
 }
