@@ -7,6 +7,7 @@ and receives **perceptions**; its body (``health``, ``ammo``, ``movement``,
 """
 
 import asyncio
+import inspect
 import json
 import random
 from collections import deque
@@ -16,6 +17,7 @@ from loguru import logger
 from spade.message import Message
 from spade.template import Template
 from spade_bdi.bdi import BDIAgent
+from spade_bdi.bdi_behaviour import BDIBehaviour
 
 from pygomas.agents.inspection import MindTracer, mind
 from pygomas.algorithms.jps import JPSAlgorithm
@@ -87,7 +89,27 @@ class ReadOnlyBody(AttributeError):
 
 # More pending intentions and belief changes than this: the troop is behind (see
 # apply_field_of_view)
-MAX_BACKLOG = 10
+def replace_belief(bdi, name, *args):
+    """Leave the single belief ``name(*args)``: a state of the troop (health, position...).
+
+    Any other belief with that name is removed, so only the current value is believed.
+    """
+    bdi.set_beliefs(name, [args])
+
+
+def add_belief(bdi, name, *args):
+    """Add the belief ``name(*args)``, keeping the other beliefs with that name."""
+    if _SET_BELIEF_ADDS:
+        bdi.set_belief(name, *args)
+        return
+    # spade_bdi 0.4.0: set_belief replaces. Add it the way later versions do.
+    term = bdi._percept(name, args)
+    if not any(asp.unifies(term, b) for b in bdi._pending_beliefs(term.literal_group())):
+        bdi._queue(asp.Trigger.addition, term)
+        bdi.wake()
+
+
+_SET_BELIEF_ADDS = "replace" in inspect.signature(BDIBehaviour.set_belief).parameters
 
 
 class BDITroop(AbstractAgent, BDIAgent):
@@ -447,19 +469,19 @@ class BDITroop(AbstractAgent, BDIAgent):
                 return
             agent = self.agent
             if agent.bdi is not None:
-                agent.bdi.set_belief(Belief.NAME, agent.name)
-                agent.bdi.set_belief(Belief.TEAM, agent.team)
-                agent.bdi.set_belief(Belief.CLASS, agent.eclass)
-                agent.bdi.set_belief(Belief.THRESHOLD_HEALTH, agent.threshold.health)
-                agent.bdi.set_belief(Belief.THRESHOLD_AMMO, agent.threshold.ammo)
-                agent.bdi.set_belief(Belief.THRESHOLD_AIM, agent.threshold.aim)
-                agent.bdi.set_belief(Belief.THRESHOLD_SHOTS, agent.threshold.shot)
+                replace_belief(agent.bdi, Belief.NAME, agent.name)
+                replace_belief(agent.bdi, Belief.TEAM, agent.team)
+                replace_belief(agent.bdi, Belief.CLASS, agent.eclass)
+                replace_belief(agent.bdi, Belief.THRESHOLD_HEALTH, agent.threshold.health)
+                replace_belief(agent.bdi, Belief.THRESHOLD_AMMO, agent.threshold.ammo)
+                replace_belief(agent.bdi, Belief.THRESHOLD_AIM, agent.threshold.aim)
+                replace_belief(agent.bdi, Belief.THRESHOLD_SHOTS, agent.threshold.shot)
             agent.apply_perception(content["perception"], initial=True)
             if agent.bdi is not None:
                 # The mode's beliefs last: flag(F) starts the plans of the default ASL
                 for name, value in content["beliefs"].items():
                     value = tuple(value) if isinstance(value, list) else value
-                    agent.bdi.set_belief(name, value)
+                    replace_belief(agent.bdi, name, value)
             logger.info(
                 "Team: {}, agent: {}, has its objective: {}".format(
                     agent.team, agent.name, content["beliefs"]
@@ -574,7 +596,7 @@ class BDITroop(AbstractAgent, BDIAgent):
 
         if self.bdi is not None:
             for belief, value in changes:
-                self.bdi.set_belief(belief, value)
+                replace_belief(self.bdi, belief, value)
 
         died = False
         for event in perception["events"]:
@@ -599,14 +621,14 @@ class BDITroop(AbstractAgent, BDIAgent):
             return False
         bdi = self.bdi
         if kind == "destination":
-            bdi.set_belief(Belief.DESTINATION, tuple(event["position"]))
+            replace_belief(bdi, Belief.DESTINATION, tuple(event["position"]))
         elif kind == "target_reached":
-            bdi.set_belief(Belief.TARGET_REACHED, tuple(event["position"]))
+            replace_belief(bdi, Belief.TARGET_REACHED, tuple(event["position"]))
         elif kind == "pack_taken":
             service = Service.MEDIC if event.get("type") == PACK_MEDICPACK else Service.AMMO
-            bdi.set_belief(Belief.PACK_TAKEN, service, int(event.get("qty", 0)))
+            replace_belief(bdi, Belief.PACK_TAKEN, service, int(event.get("qty", 0)))
         elif kind == "belief":
-            bdi.set_belief(str(event["name"]), *_belief_args(event.get("args", [])))
+            add_belief(bdi, str(event["name"]), *_belief_args(event.get("args", [])))
         elif kind == "belief_removed":
             bdi.remove_belief(str(event["name"]), *_belief_args(event.get("args", [])))
         return False
@@ -614,12 +636,11 @@ class BDITroop(AbstractAgent, BDIAgent):
     def apply_field_of_view(self, fovs):
         """Turn the field of view into ``fov_objects`` and the ``*_in_fov`` beliefs."""
         self.fov_objects = []
-        # enemies first: their changes are handled before the (many) changes of friends
         seen = {Belief.ENEMIES_IN_FOV: [], Belief.PACKS_IN_FOV: [], Belief.FRIENDS_IN_FOV: []}
         for idx, entry in enumerate(fovs or []):
             obj = sight(entry)
             s = Sight()
-            s.sight_id = idx
+            s.sight_id = int(obj.get("id", idx))
             s.team = int(obj["team"])
             s.type = int(obj["type"])
             s.angle = float(obj["angle"])
@@ -638,42 +659,16 @@ class BDITroop(AbstractAgent, BDIAgent):
             else:
                 belief = Belief.ENEMIES_IN_FOV
             position = (s.position.x, s.position.y, s.position.z)
-            seen[belief].append((idx, s.type, s.angle, s.distance, s.health, position))
+            seen[belief].append((s.sight_id, s.type, s.angle, s.distance, s.health, position))
         if not self.fov_objects:
             self.aimed_agent = None
         if self.bdi is not None:
-            # Enemies are perceived again every time (their + plans run on each perception:
-            # the soldiers keep shooting at an enemy that stands still). Friends and packs
-            # change only when they change: in a crowd, perceiving again a hundred friends
-            # ten times per second was most of the work of a troop.
-            # A troop that has not yet finished what the previous perceptions asked (e.g. a
-            # .shoot per enemy, every time) is not given the same enemies again, only the
-            # new ones: else the work piles up and it shoots at enemies long gone.
-            again = self.reasoning_backlog() <= MAX_BACKLOG
+            # One belief per visible object. An object that comes into view is added (its
+            # + plans run), one that leaves is removed (its - plans run), and one whose
+            # angle, distance, health or position changes is updated (removed and added
+            # again). One that stays as it was generates no event.
             for belief, values in seen.items():
-                if belief == Belief.ENEMIES_IN_FOV and again:
-                    self.perceive(belief, values)
-                else:
-                    self.bdi.set_beliefs(belief, values)
-
-    def reasoning_backlog(self):
-        """Intentions and belief changes the BDI reasoning of the troop has not handled yet."""
-        agent = getattr(self, "bdi_agent", None)
-        if agent is None:
-            return 0
-        return len(getattr(agent, "intentions", ())) + len(getattr(self, "bdi_intention_buffer", ()))
-
-    def perceive(self, name, values):
-        """Replace the beliefs ``name`` with one belief per value, perceived again.
-
-        Every value is removed and added again, so the ``+name(...)`` plans run for each
-        visible object on every perception, even when it did not change; objects no longer
-        visible are removed. ``set_belief`` cannot be used for this: it keeps a single
-        belief per name.
-        """
-        self.bdi.set_beliefs(name, [])
-        if values:
-            self.bdi.set_beliefs(name, values)
+                self.bdi.set_beliefs(belief, values)
 
     # ------------------------------------------------------------------ messages
 
@@ -723,7 +718,7 @@ class BDITroop(AbstractAgent, BDIAgent):
                 )
                 if count_attr is not None:
                     setattr(agent, count_attr, len(names))
-                agent.bdi.set_belief(belief, tuple(names))
+                replace_belief(agent.bdi, belief, tuple(names))
 
         self.add_behaviour(ServiceRequestBehaviour(), Template(thread=thread))
 

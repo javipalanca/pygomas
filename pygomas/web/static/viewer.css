@@ -173,7 +173,11 @@ li.troop.dead .icon { filter: grayscale(1); }
 .feed li.empty { display: block; color: var(--faint); font-style: italic; background: none; }
 @keyframes slide { from { opacity: 0; transform: translateY(-4px); } }
 
-.toggles { display: flex; flex-wrap: wrap; gap: 8px; padding: 10px 12px 12px; border-top: 1px solid var(--line); }
+.troop-speed { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 12px 0; border-top: 1px solid var(--line); font-size: 12px; color: var(--muted); }
+.troop-speed .speeds button:disabled { cursor: default; }
+.troop-speed .speeds button:disabled:not(.on) { opacity: .45; }
+.troop-speed .speeds button.on { background: rgba(242, 184, 75, .18); color: var(--gold); }
+.toggles { display: flex; flex-wrap: wrap; gap: 8px; padding: 10px 12px 12px; }
 .switch { cursor: pointer; user-select: none; }
 .switch input { display: none; }
 .switch span {

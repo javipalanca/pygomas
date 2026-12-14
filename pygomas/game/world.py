@@ -36,6 +36,10 @@ def _xyz(v):
     return [v.x, v.y, v.z]
 
 
+MIN_SPEED_FACTOR = 0.25
+MAX_SPEED_FACTOR = 8.0
+
+
 class TroopState:
     """What the world knows about a troop. Troops only get a copy (their perception)."""
 
@@ -53,6 +57,7 @@ class TroopState:
         self.ammo = rules.max_ammo
         self.power = float(rules.max_power)
         self.alive = True
+        self.number = 0  # stable id of the troop in the perceptions of the others
         self.carrying = None  # id of the GameObject carried (the flag)
         self.last_shot_at = -math.inf
         self._heal = 0.0  # fraction of a health point healed so far
@@ -119,6 +124,9 @@ class GameWorld:
         self.objects = {}
         self.tick = 0
         self.started = False
+        # Multiplies the speed of every troop (the viewer can change it during the match);
+        # the game clock is not changed: only the troops walk faster or slower.
+        self.speed_factor = 1.0
         self.result = None  # {"winner": team or None, "reason": str} once finished
         self.stats = GameStatistic()
         self._events = []
@@ -157,6 +165,7 @@ class GameWorld:
             logger.warning("{} cannot join team {} in {}".format(name, team, self.mode.name))
             return None
         troop = TroopState(name, int(troop_class), int(team), self.rules)
+        troop.number = len(self.troops) + 1
         x, z = self.free_cell_in(self.mode.spawn_area(self, troop))
         troop.position = Vector3D(x=x, y=0, z=z)
         self.troops[name] = troop
@@ -180,6 +189,22 @@ class GameWorld:
         self.mode.on_start(self)
 
     # ------------------------------------------------------------------ events
+
+    @property
+    def troop_speed(self):
+        """Map units per game second that the troops walk now."""
+        return self.rules.speed * self.speed_factor
+
+    def set_speed_factor(self, factor):
+        """Make the troops walk ``factor`` times their normal speed. Returns the factor set."""
+        factor = float(factor)
+        if not math.isfinite(factor):
+            raise ValueError("the speed factor must be a number")
+        factor = min(max(factor, MIN_SPEED_FACTOR), MAX_SPEED_FACTOR)
+        if factor != self.speed_factor:
+            self.speed_factor = factor
+            self.emit("speed", factor=factor)
+        return factor
 
     def emit(self, kind, troop=None, to_troop=False, **data):
         """Record an event; the game mode sees it at once."""
@@ -220,7 +245,7 @@ class GameWorld:
     def _move(self, troop, dt):
         if not troop.path:
             return
-        remaining = self.rules.speed * dt
+        remaining = self.troop_speed * dt
         pos = troop.position
         while remaining > 0 and troop.path:
             tx, tz = troop.path[0]
@@ -246,7 +271,7 @@ class GameWorld:
             remaining = 0
         if troop.path:
             h = troop.heading
-            s = self.rules.speed
+            s = self.troop_speed
             troop.velocity = Vector3D(x=h.x * s, y=0, z=h.z * s)
         else:
             destination = troop.destination or Vector3D(pos)
@@ -401,8 +426,9 @@ class GameWorld:
             else:
                 x, z = troop.position.x, troop.position.z
             packs.append(
-                self.place_object(pack_type, x, z, team=troop.team,
-                                  lifetime=self.rules.pack_lifetime, owner=name)  # fmt: skip
+                self.place_object(
+                    pack_type, x, z, team=troop.team, lifetime=self.rules.pack_lifetime, owner=name
+                )  # fmt: skip
             )
         return packs
 
@@ -520,20 +546,24 @@ class GameWorld:
                 continue
             s = self.sees(troop, other.position)
             if s is not None:
-                seen.append(self._sight(other.team, other.type, s, other.health, other.position))
+                seen.append(
+                    self._sight(
+                        other.number, other.team, other.type, s, other.health, other.position
+                    )
+                )
         for obj in self.objects.values():
             if obj.carrier is not None:
                 continue
             s = self.sees(troop, obj.position)
             if s is not None:
-                seen.append(self._sight(obj.team, obj.type, s, -1, obj.position))
+                seen.append(self._sight(obj.render_id, obj.team, obj.type, s, -1, obj.position))
         return seen
 
     @staticmethod
-    def _sight(team, type_, seen, health, position):
+    def _sight(id_, team, type_, seen, health, position):
         distance, angle = seen
         return {
-            "team": team, "type": type_, "angle": angle, "distance": distance,
+            "id": id_, "team": team, "type": type_, "angle": angle, "distance": distance,
             "health": health, "x": position.x, "y": position.y, "z": position.z,
         }  # fmt: skip
 
@@ -548,7 +578,7 @@ class GameWorld:
         if direction.length() == 0:
             return None
         victim, min_distance = None, math.inf
-        r2 = self.rules.hit_radius ** 2
+        r2 = self.rules.hit_radius**2
         d2 = direction.dot(direction)
         for other in self.troops.values():
             if other is shooter or not other.alive:
@@ -656,11 +686,17 @@ class GameWorld:
         """What viewers draw and replays record."""
         return {
             "t": round(self.time, 3),
+            "speed": self.speed_factor,
             "agents": [
                 {
-                    "name": t.local, "type": t.type, "team": t.team, "health": t.health,
-                    "ammo": t.ammo, "carrying": t.carrying is not None,
-                    "position": _xyz(t.position), "velocity": _xyz(t.velocity),
+                    "name": t.local,
+                    "type": t.type,
+                    "team": t.team,
+                    "health": t.health,
+                    "ammo": t.ammo,
+                    "carrying": t.carrying is not None,
+                    "position": _xyz(t.position),
+                    "velocity": _xyz(t.velocity),
                     "heading": _xyz(t.heading),
                 }  # fmt: skip
                 for t in self.troops.values()

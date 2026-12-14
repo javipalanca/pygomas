@@ -219,7 +219,7 @@ function sample(t) {
   const f = (t - a.t) / (b.t - a.t);
   const before = new Map(a.agents.map((x) => [x.name, x]));
   return {
-    t,
+    t, speed: b.speed,
     packs: b.packs.map((p) => {
       const q = a.packs.find((o) => o.id === p.id);
       return q ? { ...p, position: [lerp(q.position[0], p.position[0], f), 0, lerp(q.position[2], p.position[2], f)] } : p;
@@ -233,6 +233,39 @@ function sample(t) {
 }
 
 // ---------------------------------------------------------------- events and effects
+
+// ---------------------------------------------------------------- troop speed
+// A factor of the speed of the troops, set by the manager (live); a replay shows the one it had.
+let troopSpeed = null;
+
+function showTroopSpeed(factor) {
+  factor = factor || 1;
+  if (factor === troopSpeed) return;
+  troopSpeed = factor;
+  for (const b of document.querySelectorAll("#troop-speed button")) {
+    b.classList.toggle("on", parseFloat(b.dataset.factor) === factor);
+  }
+  $("troop-speed").querySelector("span").textContent =
+    factor === 1 ? "Troop speed" : `Troop speed · ${factor}×`;
+}
+
+function setupTroopSpeed() {
+  const live = state.mode === "live";
+  for (const b of document.querySelectorAll("#troop-speed button")) {
+    b.disabled = !live;
+    if (!live) continue;
+    b.onclick = async () => {
+      try {
+        const r = await fetch("/api/speed", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ factor: parseFloat(b.dataset.factor) }),
+        });
+        const data = await r.json();
+        if (r.ok) showTroopSpeed(data.factor);
+      } catch (err) { /* the next frame shows the speed the manager has */ }
+    };
+  }
+}
 
 function processFrame(frame, withEffects) {
   const start = frame.t - frameDt();
@@ -275,6 +308,9 @@ function processFrame(frame, withEffects) {
         break;
       case "route":
         state.routes.set(who, e.path || []);
+        break;
+      case "speed":
+        addFeed(frame.t, "info", `Troops walk at <b>${e.factor}×</b>`);
         break;
       case "died":
         state.routes.delete(who);
@@ -338,6 +374,7 @@ function catchUp() {
 // ---------------------------------------------------------------- drawing
 
 function draw(world, now) {
+  showTroopSpeed(world.speed);
   const [w, h] = state.header.map.size;
   if (view.follow && state.selected) followSelected(world);
   const key = `${view.zoom},${view.x},${view.z},${canvas.width}`;
@@ -350,9 +387,9 @@ function draw(world, now) {
   const show = { names: $("show-names").checked, bars: $("show-bars").checked,
                  fov: $("show-fov").checked, shots: $("show-shots").checked,
                  routes: $("show-routes").checked };
-  // When zoomed in, positions spread out by the zoom, troops grow only by its square root
-  // (so crowds come apart) and texts keep their size on the screen.
-  const C = px(cell()) / Math.sqrt(view.zoom);
+  // Zooming spreads the positions out, not the symbols: troops, packs, texts and lines
+  // keep their size on the screen, so a crowd comes apart when zoomed in.
+  const C = px(cell()) / view.zoom;
   const anim = Math.floor(now * 9) % 8 + 1;
   const agents = new Map(world.agents.map((a) => [a.name, a]));
 
@@ -424,23 +461,23 @@ function drawRoute(a, C, now, selected) {
   points.forEach(([x, z], i) => (i ? ctx.lineTo(px(x), px(z)) : ctx.moveTo(px(x), px(z))));
   if (selected) {  // a dark halo so it reads on any terrain
     ctx.strokeStyle = "rgba(0,0,0,0.45)";
-    ctx.lineWidth = Math.max(4, C * 0.32);
+    ctx.lineWidth = Math.max(4 / view.zoom, C * 0.32);
     ctx.stroke();
   }
   ctx.setLineDash(selected ? [C * 0.5, C * 0.3] : [C * 0.3, C * 0.3]);
   ctx.lineDashOffset = -now * C * (selected ? 2 : 1);  // marching towards the goal
   ctx.strokeStyle = color;
-  ctx.lineWidth = selected ? Math.max(2, C * 0.16) : Math.max(1, C * 0.08);
+  ctx.lineWidth = selected ? Math.max(2 / view.zoom, C * 0.16) : Math.max(1 / view.zoom, C * 0.08);
   ctx.stroke();
   ctx.setLineDash([]);
   // the jump points of the path, and the goal
   ctx.fillStyle = color;
   for (const [x, z] of points.slice(1, -1)) {
-    ctx.beginPath(); ctx.arc(px(x), px(z), selected ? Math.max(2.5, C * 0.14) : Math.max(1.5, C * 0.08), 0, 2 * Math.PI); ctx.fill();
+    ctx.beginPath(); ctx.arc(px(x), px(z), selected ? Math.max(2.5 / view.zoom, C * 0.14) : Math.max(1.5 / view.zoom, C * 0.08), 0, 2 * Math.PI); ctx.fill();
   }
   const [gx, gz] = points[points.length - 1];
   const r = selected ? C * 0.45 : C * 0.25;
-  ctx.lineWidth = selected ? Math.max(2, C * 0.12) : 1;
+  ctx.lineWidth = (selected ? Math.max(2, C * view.zoom * 0.12) : 1) / view.zoom;
   ctx.strokeStyle = color;
   ctx.beginPath(); ctx.arc(px(gx), px(gz), r, 0, 2 * Math.PI); ctx.stroke();
   ctx.beginPath();
@@ -483,7 +520,7 @@ function drawTroop(a, C, anim, now, show) {
   ctx.fillStyle = "rgba(0,0,0,0.32)";
   ctx.beginPath(); ctx.ellipse(x + C * 0.12, z + C * 0.18, C * 0.62, C * 0.5, 0, 0, 2 * Math.PI); ctx.fill();
   ctx.strokeStyle = hit ? "rgba(255,80,60,0.95)" : `rgba(${team.rgb}, 0.95)`;
-  ctx.lineWidth = Math.max(1.5, C * 0.14);
+  ctx.lineWidth = Math.max(1.5 / view.zoom, C * 0.14);
   ctx.beginPath(); ctx.arc(x, z, C * 0.62, 0, 2 * Math.PI); ctx.stroke();
   if (hit) {
     ctx.fillStyle = "rgba(255,60,40,0.35)";
@@ -492,7 +529,7 @@ function drawTroop(a, C, anim, now, show) {
   if (state.hover === a.name || a.carrying) {
     const pulse = 0.5 + 0.5 * Math.sin(now * 6);
     ctx.strokeStyle = a.carrying ? `rgba(242,184,75,${0.5 + 0.5 * pulse})` : `rgba(255,255,255,${0.4 + 0.5 * pulse})`;
-    ctx.lineWidth = 2;
+    ctx.lineWidth = 2 / view.zoom;
     ctx.beginPath(); ctx.arc(x, z, C * (0.95 + 0.12 * pulse), 0, 2 * Math.PI); ctx.stroke();
   }
 
@@ -501,7 +538,7 @@ function drawTroop(a, C, anim, now, show) {
     ctx.setLineDash([C * 0.35, C * 0.25]);
     ctx.lineDashOffset = -now * C * 1.5;
     ctx.strokeStyle = GOLD;
-    ctx.lineWidth = Math.max(2, C * 0.16);
+    ctx.lineWidth = Math.max(2 / view.zoom, C * 0.16);
     ctx.beginPath(); ctx.arc(x, z, C * 1.15, 0, 2 * Math.PI); ctx.stroke();
     ctx.restore();
   }
@@ -525,7 +562,7 @@ function drawTroop(a, C, anim, now, show) {
 
   let top = z - C * 1.05;
   if (show.bars) {
-    const bw = C * 1.7, bh = Math.max(2.5, C * 0.2);
+    const bw = C * 1.7, bh = Math.max(2.5 / view.zoom, C * 0.2);
     roundRect(x - bw / 2 - 1, top - bh - 1, bw + 2, bh * 2 + 3, 2, "rgba(0,0,0,0.6)");
     roundRect(x - bw / 2, top - bh, bw * a.health / 100, bh, 1.5, healthColor(a.health));
     roundRect(x - bw / 2, top + 1, bw * a.ammo / 100, bh * 0.7, 1, "#d0d5dc");
@@ -533,7 +570,7 @@ function drawTroop(a, C, anim, now, show) {
   }
   if (show.names) {
     const Z = view.zoom;
-    const fs = clamp(C * Math.sqrt(Z) * 0.48, 9, 12) / Z;
+    const fs = clamp(C * Z * 0.48, 9, 12) / Z;
     ctx.font = `600 ${fs}px Inter, system-ui, sans-serif`;
     ctx.textAlign = "center";
     const tw = ctx.measureText(a.name).width;
@@ -553,7 +590,7 @@ function roundRect(x, y, w, h, r, fill) {
 
 function drawFlag(x, z, index, size, now) {
   const img = image(`flag_${index}.png`);
-  const h = px(cell()) / Math.sqrt(view.zoom) * 2.3 * size;
+  const h = px(cell()) / view.zoom * 2.3 * size;
   const glow = ctx.createRadialGradient(x, z, 0, x, z, h * 0.7);
   glow.addColorStop(0, `rgba(242,184,75,${0.35 + 0.15 * Math.sin(now * 4)})`);
   glow.addColorStop(1, "rgba(242,184,75,0)");
@@ -607,9 +644,9 @@ function drawEffects(agents, C, only) {
         g.addColorStop(0, `rgba(${rgb},0)`);
         g.addColorStop(1, `rgba(${rgb},0.95)`);
         ctx.lineCap = "round";
-        ctx.strokeStyle = g; ctx.lineWidth = Math.max(2, C * 0.26);
+        ctx.strokeStyle = g; ctx.lineWidth = Math.max(2 / view.zoom, C * 0.26);
         ctx.beginPath(); ctx.moveTo(tx, tz); ctx.lineTo(hx, hz); ctx.stroke();
-        ctx.strokeStyle = "rgba(255,255,255,0.95)"; ctx.lineWidth = Math.max(1, C * 0.09);
+        ctx.strokeStyle = "rgba(255,255,255,0.95)"; ctx.lineWidth = Math.max(1 / view.zoom, C * 0.09);
         ctx.beginPath(); ctx.moveTo(lerp(tx, hx, 0.6), lerp(tz, hz, 0.6)); ctx.lineTo(hx, hz); ctx.stroke();
         ctx.lineCap = "butt";
         break;
@@ -619,13 +656,13 @@ function drawEffects(agents, C, only) {
         if (!pos) break;
         const x = px(pos[0]), z = px(pos[1]);
         ctx.strokeStyle = `rgba(255,70,50,${0.9 * (1 - p)})`;
-        ctx.lineWidth = 2;
+        ctx.lineWidth = 2 / view.zoom;
         ctx.beginPath(); ctx.arc(x, z, C * (0.4 + 0.9 * p), 0, 2 * Math.PI); ctx.stroke();
         for (let i = 0; i < 7; i++) {
           const a = (i / 7) * 2 * Math.PI + f.seed * 6;
           const d = C * (0.3 + 1.1 * p) * (0.7 + 0.3 * ((i * 37 + f.seed * 100) % 1));
           ctx.fillStyle = `rgba(${i % 2 ? "255,90,60" : "255,200,120"},${1 - p})`;
-          ctx.beginPath(); ctx.arc(x + Math.cos(a) * d, z + Math.sin(a) * d, Math.max(1, C * 0.12 * (1 - p)), 0, 2 * Math.PI); ctx.fill();
+          ctx.beginPath(); ctx.arc(x + Math.cos(a) * d, z + Math.sin(a) * d, Math.max(1 / view.zoom, C * 0.12 * (1 - p)), 0, 2 * Math.PI); ctx.fill();
         }
         break;
       }
@@ -643,7 +680,7 @@ function drawEffects(agents, C, only) {
       case "text": {
         const pos = where(f.at, f.pos);
         if (!pos) break;
-        const fs = clamp(C * Math.sqrt(view.zoom) * 0.62, 10, 15) / view.zoom;
+        const fs = clamp(C * view.zoom * 0.62, 10, 15) / view.zoom;
         ctx.font = `800 ${fs}px Inter, system-ui, sans-serif`;
         ctx.textAlign = "center";
         const x = px(pos[0]) + C * 0.7, z = px(pos[1]) - C * (1.1 + 1.4 * p);
@@ -656,7 +693,7 @@ function drawEffects(agents, C, only) {
       }
       case "skull": {
         if (!f.pos) break;
-        const fs = clamp(C * Math.sqrt(view.zoom) * 1.1, 14, 26) / Math.sqrt(view.zoom);
+        const fs = clamp(C * view.zoom * 1.1, 14, 26) / view.zoom;
         ctx.font = `${fs}px system-ui, sans-serif`;
         ctx.textAlign = "center";
         ctx.globalAlpha = p < 0.6 ? 1 : (1 - p) / 0.4;
@@ -918,6 +955,7 @@ async function main() {
     return;
   }
   state.mode = mode;
+  setupTroopSpeed();
   await assets;  // the map is drawn once its pictures are here
   if (mode === "replay") await startReplay(); else startLive();
   requestAnimationFrame(tick);
@@ -1052,7 +1090,7 @@ function setupZoom() {
 function troopAt(e) {
   if (!state.world) return null;
   const [x, z] = mapPoint(e);
-  let best = null, bestD = cell() * 1.3 / Math.sqrt(view.zoom);
+  let best = null, bestD = cell() * 1.3 / view.zoom;
   for (const a of state.world.agents) {
     const d = Math.hypot(a.position[0] - x, a.position[2] - z) - (a.health > 0 ? 0.5 : 0);
     if (d < bestD) { best = a; bestD = d; }

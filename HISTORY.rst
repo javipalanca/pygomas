@@ -9,6 +9,12 @@ The manager is now the referee (see ``docs/architecture.md``).
 
 Breaking changes:
 
+* ``*_in_fov`` beliefs: one per visible object, added when it comes into view, removed when
+  it leaves and updated when its angle, distance, health or position changes. ID is now the
+  same for an object during the whole match (it was its index in the field of view). An
+  enemy that stays in view without changing no longer fires ``+enemies_in_fov`` again.
+  Single-valued beliefs (``health``, ``position``...) still replace their previous value;
+  beliefs that game modes give (``flag_taken``...) are added, keeping the others.
 * Troops no longer simulate their own body. The manager keeps the state of the game (a
   ``GameWorld``), moves the troops at a fixed tick, counts health, ammo and power, decides
   what shots hit and sends each troop its perceptions. A troop's ``health``, ``ammo``,
@@ -27,6 +33,9 @@ Breaking changes:
 
 New:
 
+* Web viewer: *Troop speed* buttons (½× to 5×) change how fast the troops walk during a
+  live match (``POST /api/speed``); the game clock does not change. Zooming keeps troops and
+  texts the same size on the screen.
 * ``pygomas.game``: ``GameWorld``, ``Rules`` (the numbers of the game as data) and
   ``GameMode`` with ``CaptureTheFlag``; other game modes only need the mode's hooks.
 * Seeded random numbers in the world (spawns, missed shots, pack positions).

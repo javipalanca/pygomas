@@ -133,28 +133,68 @@ def watcher(tmp_path):
 
 
 async def test_every_object_in_view_is_a_belief(watcher):
-    watcher.perceive("enemies_in_fov", [enemy(0), enemy(1), enemy(2)])
+    watcher.bdi.set_beliefs("enemies_in_fov", [enemy(0), enemy(1), enemy(2)])
     await reason_until(watcher, lambda: len(watcher.seen) == 3)
     assert fov_beliefs(watcher) == {0, 1, 2}
     assert sorted(watcher.seen) == [0, 1, 2]
 
 
-async def test_objects_are_perceived_again_on_every_tick(watcher):
-    for tick in range(1, 4):  # same enemies, unchanged: the plans run on every perception
-        watcher.perceive("enemies_in_fov", [enemy(0), enemy(1)])
-        await reason_until(watcher, lambda expected=2 * tick: len(watcher.seen) == expected)
-    assert sorted(watcher.seen) == [0, 0, 0, 1, 1, 1]
+async def test_an_object_still_in_view_is_not_added_again(watcher):
+    for _ in range(3):  # same enemies, unchanged: added once, when they came into view
+        watcher.bdi.set_beliefs("enemies_in_fov", [enemy(0), enemy(1)])
+        await reason_until(watcher, lambda: len(watcher.seen) == 2)
+    for _ in range(5):
+        await watcher.bdi.run()
+    assert sorted(watcher.seen) == [0, 1]
+    assert fov_beliefs(watcher) == {0, 1}
+
+
+async def test_a_new_enemy_is_added_to_those_in_view(watcher):
+    watcher.bdi.set_beliefs("enemies_in_fov", [enemy(0), enemy(1)])
+    await reason_until(watcher, lambda: len(watcher.seen) == 2)
+    watcher.bdi.set_beliefs("enemies_in_fov", [enemy(0), enemy(1), enemy(2)])
+    await reason_until(watcher, lambda: len(watcher.seen) == 3)
+    assert sorted(watcher.seen) == [0, 1, 2]  # only the new one fired its plan
+    assert fov_beliefs(watcher) == {0, 1, 2}
+
+
+async def test_an_enemy_that_moves_is_updated(watcher):
+    watcher.bdi.set_beliefs("enemies_in_fov", [enemy(0), enemy(1)])
+    await reason_until(watcher, lambda: len(watcher.seen) == 2)
+    watcher.bdi.set_beliefs("enemies_in_fov", [enemy(0), enemy(1, distance=5.0)])
+    await reason_until(watcher, lambda: len(watcher.seen) == 3)
+    assert sorted(watcher.seen) == [0, 1, 1]
     assert fov_beliefs(watcher) == {0, 1}
 
 
 async def test_objects_out_of_view_are_forgotten(watcher):
-    watcher.perceive("enemies_in_fov", [enemy(0), enemy(1)])
+    watcher.bdi.set_beliefs("enemies_in_fov", [enemy(0), enemy(1)])
     await reason_until(watcher, lambda: fov_beliefs(watcher) == {0, 1})
-    watcher.perceive("enemies_in_fov", [enemy(1, distance=5.0)])
+    watcher.bdi.set_beliefs("enemies_in_fov", [enemy(1, distance=5.0)])
     await reason_until(watcher, lambda: fov_beliefs(watcher) == {1})
-    watcher.perceive("enemies_in_fov", [])
+    watcher.bdi.set_beliefs("enemies_in_fov", [])
     await reason_until(watcher, lambda: fov_beliefs(watcher) == set())
 
 
 def test_troops_do_not_trace_by_default(watcher):
     assert watcher.bdi_trace is False
+
+
+async def test_add_belief_keeps_the_others_and_replace_belief_does_not(watcher):
+    from pygomas.agents.bditroop import add_belief, replace_belief
+
+    def values(name):
+        return sorted(
+            str(b)
+            for group, beliefs in watcher.bdi_agent.beliefs.items()
+            if group[0] == name
+            for b in beliefs
+        )
+
+    add_belief(watcher.bdi, "spotted", 1)
+    add_belief(watcher.bdi, "spotted", 2)
+    add_belief(watcher.bdi, "spotted", 2)  # already believed: nothing changes
+    await reason_until(watcher, lambda: len(values("spotted")) == 2)
+    replace_belief(watcher.bdi, "spotted", 3)
+    await reason_until(watcher, lambda: len(values("spotted")) == 1)
+    assert values("spotted")[0].startswith("spotted(3)")

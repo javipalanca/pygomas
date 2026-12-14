@@ -523,8 +523,14 @@ of its XMPP server.
 
    **Zoom.** The mouse wheel zooms in and out around the pointer; drag to move around and
    double click (or ``0``) to see the whole map again. The buttons at the bottom right do
-   the same, and ◎ (or ``F``) follows the selected troop. Zoomed in, the troops spread out
-   and their names keep their size.
+   the same, and ◎ (or ``F``) follows the selected troop. Zooming spreads the positions out,
+   not the symbols: troops, packs and names keep their size on the screen, so a crowd comes
+   apart when zoomed in.
+
+   **Troop speed.** In a live match, the *Troop speed* buttons (½× to 5×) make every troop
+   walk that many times faster or slower. Only the walking speed changes: the clock of the
+   game, shots, healing and the length of the match do not. The change is in the replay and
+   in the event feed. Anybody who can open the viewer can change it.
 
    **Routes.** The selected troop also shows, on the map, the route it is walking: the
    path the world found for its last ``.goto`` (the turning points of the JPS path), from
@@ -684,7 +690,7 @@ The list of the main available beliefs available for troop agents is:
 * **friends_in_fov(ID, TYPE, ANGLE, DIST, HEALTH, [X,Y,Z])**: This belief tells the agent that a fellow teammate is visible in its view cone. The set of values is equivalent to the previous belief.
 * **packs_in_fov(ID, TYPE, ANGLE, DIST, HEALTH, [X,Y,Z])**: This belief tells the agent that a pack is visible in its view cone. In this case, the TYPE corresponds to 1001 (MEDICPACK), 1002 (AMMOPACK), 1003 (FLAG).
 
-There is one ``enemies_in_fov``, ``friends_in_fov`` or ``packs_in_fov`` belief for each object in the view cone. Enemies are perceived again with every perception (10 times per game second by default): the ``+enemies_in_fov`` plans run for every visible enemy on each perception, even if it did not move. Friends and packs change only when they change: ``+friends_in_fov`` and ``+packs_in_fov`` run when one appears or its values (angle, distance, health...) change. The beliefs of objects that are no longer visible are removed. A troop that cannot keep up (hundreds of troops in a process) skips old perceptions and handles the newest one (with the events of all).
+There is one ``enemies_in_fov``, ``friends_in_fov`` or ``packs_in_fov`` belief for each object in the view cone, at the same time. ID identifies the object for the whole match (the same troop or pack always has the same ID). A belief is added when the object comes into view (its ``+`` plans run once), removed when it leaves the view (its ``-`` plans run), and updated when one of its values changes (angle, distance, health or position: the old belief is removed and the new one added, so the ``+`` plans run again). An object that stays in view without changing generates no event. A troop that cannot keep up (hundreds of troops in a process) skips old perceptions and handles the newest one (with the events of all).
 
 
 

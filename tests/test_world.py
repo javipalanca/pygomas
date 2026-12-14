@@ -431,7 +431,9 @@ def test_the_fast_sight_check_changes_nothing(name, monkeypatch):
     fast = []
     for p in pairs:
         fast.append(check(*p))
-        fast_hits += w._no_wall_between(Vector3D(x=p[0], y=0, z=p[1]), Vector3D(x=p[2], y=0, z=p[3]))
+        fast_hits += w._no_wall_between(
+            Vector3D(x=p[0], y=0, z=p[1]), Vector3D(x=p[2], y=0, z=p[3])
+        )
     monkeypatch.setattr(w, "_no_wall_between", lambda a, b: False)
     slow = [check(*p) for p in pairs]
     assert fast == slow
@@ -446,3 +448,33 @@ def test_the_line_of_sight_goes_towards_the_target():
     v = Vector3D(v=target)
     v.sub(origin)
     assert w.intersect_with_walls(origin, v, distance=v.length()) > v.length()
+
+
+def test_the_speed_factor_makes_the_troops_walk_faster():
+    import math as _math
+
+    def walked(factor):
+        w = world()
+        w.join("a@localhost", CLASS_SOLDIER, TEAM_ALLIED)
+        w.start()
+        assert w.set_speed_factor(factor) == factor
+        t = w.troops["a@localhost"]
+        start = (t.position.x, t.position.z)
+        assert w.goto("a@localhost", start[0] + 40, 0, start[1]) is not False
+        for _ in range(w.rules.tick_rate):  # one game second
+            w.step()
+        return _math.hypot(t.position.x - start[0], t.position.z - start[1])
+
+    assert walked(1) == pytest.approx(3.0, abs=0.01)
+    assert walked(3) == pytest.approx(9.0, abs=0.01)
+
+
+def test_the_speed_factor_is_limited_and_recorded():
+    w = world()
+    assert w.set_speed_factor(100) == 8.0
+    assert w.set_speed_factor(0) == 0.25
+    assert w.snapshot()["speed"] == 0.25
+    events = w.step()
+    assert [e.data["factor"] for e in events if e.kind == "speed"] == [8.0, 0.25]
+    with pytest.raises(ValueError):
+        w.set_speed_factor(float("nan"))

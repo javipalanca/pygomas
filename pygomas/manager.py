@@ -124,6 +124,7 @@ class Manager(AbstractAgent, Agent):
         self.web_viewer = web_viewer
         if web_viewer is not None:
             web_viewer.inspector = self.inspect_troop
+            web_viewer.speed_setter = self.set_troop_speed
         self._inspections = {}  # thread -> (troop, future of its answer)
         self._minds = {}  # troop -> its last answer (shown when it cannot answer anymore)
         self.results_file = results_file
@@ -405,6 +406,14 @@ class Manager(AbstractAgent, Agent):
             except OSError as e:
                 logger.error("Manager: cannot write the replay {}: {}".format(self.replay_path, e))
 
+    def set_troop_speed(self, factor):
+        """Make the troops walk ``factor`` times faster (from the web viewer)."""
+        if self.world is None:
+            raise ValueError("no match yet")
+        factor = self.world.set_speed_factor(factor)
+        logger.info("Manager: the troops walk at {}x".format(factor))
+        return factor
+
     def record_frame(self, events, force=False):
         """Record a frame (replay and web viewer) every ``perception_every`` ticks."""
         if self.replay is None and self.web_viewer is None:
@@ -496,7 +505,6 @@ class Manager(AbstractAgent, Agent):
             logger.success("Statistics written to {}".format(os.path.abspath(self.stats_file)))
         except Exception as e:
             logger.exception("COULD NOT WRITE STATISTICS TO FILE: {}".format(e))
-
 
     def write_results(self):
         if not self.results_file or self.world is None:

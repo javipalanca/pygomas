@@ -18,7 +18,7 @@ VERSION = 1
 # Events worth showing in a viewer (the others are for the troops)
 VIEWER_EVENTS = {
     "shot", "hit", "died", "pack_taken", "pack_expired", "object_placed",
-    "flag_taken", "flag_dropped", "flag_returned", "finished", "route",
+    "flag_taken", "flag_dropped", "flag_returned", "finished", "route", "speed",
 }  # fmt: skip
 
 
@@ -30,6 +30,7 @@ def compact(snapshot):
     """A snapshot with rounded numbers (smaller files, same picture)."""
     return {
         "t": snapshot["t"],
+        "speed": snapshot.get("speed", 1.0),
         "agents": [
             dict(
                 a,

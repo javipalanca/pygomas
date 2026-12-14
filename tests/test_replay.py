@@ -154,3 +154,36 @@ async def test_slow_page_drops_frames_instead_of_growing():
                 assert client.pygomas_queue.qsize() <= 8
     finally:
         await viewer.stop()
+
+
+async def test_web_viewer_changes_the_troop_speed():
+    viewer = WebViewer(port=0)
+    got = []
+    viewer.speed_setter = lambda factor: got.append(factor) or min(factor, 8.0)
+    await viewer.start()
+    try:
+        async with aiohttp.ClientSession() as session:
+            url = viewer.url + "api/speed"
+            async with session.post(url, json={"factor": 3}) as r:
+                assert r.status == 200 and (await r.json())["factor"] == 3
+            async with session.post(url, json={"factor": 50}) as r:
+                assert (await r.json())["factor"] == 8.0
+            async with session.post(url, json={"speed": 2}) as r:
+                assert r.status == 400
+            viewer.finish({"winner": 100})
+            async with session.post(url, json={"factor": 2}) as r:
+                assert r.status == 409  # the match is over
+    finally:
+        await viewer.stop()
+    assert got == [3.0, 50.0]
+
+
+async def test_a_replay_cannot_change_the_troop_speed(tmp_path):
+    viewer = WebViewer(port=0)  # no manager behind: nothing to change
+    await viewer.start()
+    try:
+        async with aiohttp.ClientSession() as session:
+            async with session.post(viewer.url + "api/speed", json={"factor": 2}) as r:
+                assert r.status == 409
+    finally:
+        await viewer.stop()

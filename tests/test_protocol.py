@@ -117,10 +117,10 @@ def perception(**overrides):
             "carrying": True,
         },
         "fov": [
-            {"team": TEAM_AXIS, "type": 1, "angle": 0.1, "distance": 5.0, "health": 80,
+            {"id": 7, "team": TEAM_AXIS, "type": 1, "angle": 0.1, "distance": 5.0, "health": 80,
              "x": 1, "y": 0, "z": 2},
             # a pack dropped by an enemy is a pack, not an enemy
-            {"team": TEAM_AXIS, "type": PACK_MEDICPACK, "angle": 0.2, "distance": 6.0,
+            {"id": 12, "team": TEAM_AXIS, "type": PACK_MEDICPACK, "angle": 0.2, "distance": 6.0,
              "health": -1, "x": 3, "y": 0, "z": 4},
         ],
         "events": [
@@ -134,16 +134,28 @@ def perception(**overrides):
     return p
 
 
-def spy_beliefs(troop):
+def spy_beliefs(troop, monkeypatch):
+    from pygomas.agents import bditroop
+
     beliefs, seen = {}, {}
-    troop.bdi.set_belief = lambda name, *args: beliefs.__setitem__(str(name), args)
-    troop.perceive = lambda name, values: seen.__setitem__(str(name), values)  # enemies
-    troop.bdi.set_beliefs = lambda name, values: seen.__setitem__(str(name), values)
+
+    def set_beliefs(name, values):
+        values = list(values)
+        if str(name).endswith("_in_fov"):
+            seen[str(name)] = values
+        else:  # a single belief, replaced
+            assert len(values) == 1
+            beliefs[str(name)] = values[0]
+
+    troop.bdi.set_beliefs = set_beliefs
+    monkeypatch.setattr(
+        bditroop, "add_belief", lambda bdi, name, *args: beliefs.__setitem__(str(name), args)
+    )
     return beliefs, seen
 
 
-def test_a_perception_updates_the_body_and_the_beliefs(troop):
-    beliefs, seen = spy_beliefs(troop)
+def test_a_perception_updates_the_body_and_the_beliefs(troop, monkeypatch):
+    beliefs, seen = spy_beliefs(troop, monkeypatch)
     hits = []
     troop.perform_injury_action = lambda: hits.append(1)
     assert troop.apply_perception(perception()) is False
@@ -157,8 +169,8 @@ def test_a_perception_updates_the_body_and_the_beliefs(troop):
     assert beliefs["pack_taken"] == (Service.MEDIC, 20)
     assert beliefs["flag_taken"] == ()
     assert hits == [1]
-    assert seen["enemies_in_fov"] == [(0, 1, 0.1, 5.0, 80, (1.0, 0.0, 2.0))]
-    assert seen["packs_in_fov"] == [(1, PACK_MEDICPACK, 0.2, 6.0, -1, (3.0, 0.0, 4.0))]
+    assert seen["enemies_in_fov"] == [(7, 1, 0.1, 5.0, 80, (1.0, 0.0, 2.0))]
+    assert seen["packs_in_fov"] == [(12, PACK_MEDICPACK, 0.2, 6.0, -1, (3.0, 0.0, 4.0))]
     assert seen["friends_in_fov"] == []
 
     beliefs.clear()
@@ -166,8 +178,8 @@ def test_a_perception_updates_the_body_and_the_beliefs(troop):
     assert beliefs == {}
 
 
-def test_a_perception_tells_the_troop_it_died(troop):
-    spy_beliefs(troop)
+def test_a_perception_tells_the_troop_it_died(troop, monkeypatch):
+    spy_beliefs(troop, monkeypatch)
     assert troop.apply_perception(perception(events=[{"kind": "died"}])) is True
 
 
@@ -197,7 +209,7 @@ async def run_service_request(troop, replies):
     troop.add_behaviour = lambda b, template=None: behaviours.append((b, template))
     troop.service_jid = "cservice@localhost"
     beliefs = {}
-    troop.bdi.set_belief = lambda name, *args: beliefs.__setitem__(name, args)
+    troop.bdi.set_beliefs = lambda name, values: beliefs.__setitem__(name, tuple(values)[0])
     troop.request_service(Service.MEDIC, Belief.MY_MEDICS, count_attr="medics_count")
     behaviour, template = behaviours[0]
     behaviour_of(troop, behaviour, replies)
@@ -243,15 +255,19 @@ def test_wire_perception_is_compact_and_reads_back():
             "health": 80, "x": 1.23456789, "y": 0.0, "z": 9.87654321}  # fmt: skip
     perception = {
         "t": 1.5,
-        "body": {"position": [1.23456789, 0.0, 2.0], "destination": None, "path": [[1, 2]],
-                 "health": 100},  # fmt: skip
+        "body": {
+            "position": [1.23456789, 0.0, 2.0],
+            "destination": None,
+            "path": [[1, 2]],
+            "health": 100,
+        },  # fmt: skip
         "fov": [seen],
         "events": [],
     }
     wire = wire_perception(perception)
     assert wire["body"]["position"] == [1.235, 0.0, 2.0]
     assert wire["body"]["destination"] is None and wire["body"]["path"] == [[1, 2]]
-    assert wire["fov"] == [[200, 1, 0.1235, 12.346, 80, 1.235, 0.0, 9.877]]
+    assert wire["fov"] == [[0, 200, 1, 0.1235, 12.346, 80, 1.235, 0.0, 9.877]]
     assert len(json.dumps(wire["fov"])) < len(json.dumps(perception["fov"])) / 2
     back = sight(json.loads(json.dumps(wire))["fov"][0])
     assert back["team"] == 200 and back["distance"] == 12.346 and back["z"] == 9.877
@@ -292,13 +308,12 @@ async def test_a_busy_troop_handles_the_newest_perception_with_every_event(troop
     assert [e["kind"] for e in handled[0]["events"]] == ["hit", "pack_taken"]
 
 
-def test_a_troop_behind_gets_only_the_new_enemies(troop, monkeypatch):
-    again, diff = [], []
-    troop.perceive = lambda name, values: again.append(str(name))
-    troop.bdi.set_beliefs = lambda name, values: diff.append(str(name))
+def test_the_field_of_view_is_one_belief_per_object_by_its_id(troop):
+    calls = {}
+    troop.bdi.set_beliefs = lambda name, values: calls.__setitem__(str(name), list(values))
     troop.apply_field_of_view(perception()["fov"])
-    assert again == ["enemies_in_fov"]  # up to date: the enemies are perceived again
-    again.clear(), diff.clear()
-    monkeypatch.setattr(troop, "reasoning_backlog", lambda: 50)
-    troop.apply_field_of_view(perception()["fov"])
-    assert again == [] and "enemies_in_fov" in diff  # behind: only what changed
+    assert set(calls) == {"enemies_in_fov", "friends_in_fov", "packs_in_fov"}
+    assert [v[0] for v in calls["enemies_in_fov"]] == [7]  # the id of the troop, not its index
+    assert [v[0] for v in calls["packs_in_fov"]] == [12]
+    assert calls["friends_in_fov"] == []
+    assert [s.sight_id for s in troop.fov_objects] == [7, 12]

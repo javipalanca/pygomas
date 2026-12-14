@@ -43,6 +43,8 @@ class WebViewer:
         self.replay_path = None
         # async (name, since, plans) -> (status, data): the mind of a troop (set by the manager)
         self.inspector = None
+        # (factor) -> factor set: changes the speed of the troops (set by the manager)
+        self.speed_setter = None
         self._clients = set()
         self._runner = None
         self.app = web.Application()
@@ -52,6 +54,7 @@ class WebViewer:
                 web.get("/api/mode", self._mode),
                 web.get("/api/replay", self._replay),
                 web.get("/api/mind/{name}", self._mind),
+                web.post("/api/speed", self._speed),
                 web.get("/ws", self._websocket),
                 web.static("/static", STATIC),
                 web.static("/assets", ASSETS),
@@ -152,6 +155,18 @@ class WebViewer:
         plans = request.query.get("plans", "1") != "0"
         status, data = await self.inspector(request.match_info["name"], since, plans)
         return web.json_response(data, status=status, dumps=_dumps)
+
+    async def _speed(self, request):
+        if self.speed_setter is None or self.result is not None:
+            return web.json_response(
+                {"error": "the speed can only be changed in a live match"}, status=409
+            )
+        try:
+            body = await request.json()
+            factor = self.speed_setter(float(body["factor"]))
+        except (ValueError, TypeError, KeyError):
+            return web.json_response({"error": 'send {"factor": <number>}'}, status=400)
+        return web.json_response({"factor": factor})
 
     async def _websocket(self, request):
         ws = web.WebSocketResponse(heartbeat=20)
