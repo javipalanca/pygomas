@@ -139,15 +139,8 @@ def spy_beliefs(troop, monkeypatch):
 
     beliefs, seen = {}, {}
 
-    def set_beliefs(name, values):
-        values = list(values)
-        if str(name).endswith("_in_fov"):
-            seen[str(name)] = values
-        else:  # a single belief, replaced
-            assert len(values) == 1
-            beliefs[str(name)] = values[0]
-
-    troop.bdi.set_beliefs = set_beliefs
+    troop.bdi.set_beliefs = lambda name, values: seen.__setitem__(str(name), list(values))
+    troop.bdi.set_belief = lambda name, *args: beliefs.__setitem__(str(name), args)  # update
     monkeypatch.setattr(
         bditroop, "add_belief", lambda bdi, name, *args: beliefs.__setitem__(str(name), args)
     )
@@ -209,7 +202,7 @@ async def run_service_request(troop, replies):
     troop.add_behaviour = lambda b, template=None: behaviours.append((b, template))
     troop.service_jid = "cservice@localhost"
     beliefs = {}
-    troop.bdi.set_beliefs = lambda name, values: beliefs.__setitem__(name, tuple(values)[0])
+    troop.bdi.set_belief = lambda name, *args: beliefs.__setitem__(name, args)
     troop.request_service(Service.MEDIC, Belief.MY_MEDICS, count_attr="medics_count")
     behaviour, template = behaviours[0]
     behaviour_of(troop, behaviour, replies)

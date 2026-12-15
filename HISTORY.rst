@@ -12,7 +12,9 @@ Breaking changes:
 * ``*_in_fov`` beliefs: one per visible object, added when it comes into view, removed when
   it leaves and updated when its angle, distance, health or position changes. ID is now the
   same for an object during the whole match (it was its index in the field of view). An
-  enemy that stays in view without changing no longer fires ``+enemies_in_fov`` again.
+  enemy that stays in view without changing no longer fires ``+enemies_in_fov`` again: the
+  default ASL files start an ``!attack`` goal that goes on while there is an enemy in view
+  (see "Default Troop Behaviors" in the docs).
   Single-valued beliefs (``health``, ``position``...) still replace their previous value;
   beliefs that game modes give (``flag_taken``...) are added, keeping the others.
 * Troops no longer simulate their own body. The manager keeps the state of the game (a

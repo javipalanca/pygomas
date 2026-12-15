@@ -652,19 +652,44 @@ The following is an excerpt of the default ASL code of a **soldier** (in the All
         .goto(B);
         -exploring.
 
-    +enemies_in_fov(ID,Type,Angle,Distance,Health,Position)
+    +enemies_in_fov(ID,Type,Angle,Distance,Health,Position): not attacking
       <-
-          .shoot(3,Position).
+          !engage.
 
-In this ASL code, there are three plans for the soldier. The first one instructs the soldier
+    +!engage: attacking.
+
+    +!engage
+      <-
+          +attacking;
+          !attack.
+
+    +!attack: enemies_in_fov(ID,Type,Angle,Distance,Health,Position)
+      <-
+          .shoot(3,Position);
+          .wait(200);
+          !attack.
+
+    +!attack
+      <-
+          -attacking.
+
+In this ASL code, there are three behaviours for the soldier. The first one instructs the soldier
 to go to the flag’s location. The second one would be triggered when the soldier has taken
 the flag (flag_taken), and in this case, the instructions are to return to the base’s position.
 
-The third one is triggered by the predefined belief enemies_in_fov, which is inserted periodically
-by the Manager agent to the agent’s memory. This belief tells the agent about the position of any
-enemy which is in the agent’s vision cone, identified by the “ID” parameter. This belief will be
-instantiated once for each enemy in the vision cone. The corresponding action in this case is to
-shoot 3 times in the direction of the enemy, by means of the predefined action “.shoot”.
+The third one is the attack. It starts with the predefined belief enemies_in_fov, which the troop
+gets from its perceptions: there is one for each enemy in the vision cone, identified by the “ID”
+parameter. ``+enemies_in_fov`` is an event: it happens when an enemy comes into view or one of its
+values changes, not while it stays still in view. So the plan does not shoot: it starts the goal
+``!attack``, which shoots 3 times at an enemy in view (the predefined action “.shoot”), waits and
+calls itself while there is an enemy in view, and stops when there is none:
+
+- ``not attacking`` discards the events that arrive while attacking, at no cost.
+- ``!engage`` checks again: several enemies can come into view in the same perception, and a
+  single attack must start.
+
+This is the usual way, in AgentSpeak, to do something while a belief holds: an event starts a goal
+that checks the belief in its context.
 These plans and actions are further explained below.
 The default behaviors for medic and fieldop troop agents are similar to the one defined for soldiers,
 but they also include some private actions such as “.cure” to produce medic packs or “.reload” to produce

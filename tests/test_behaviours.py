@@ -180,8 +180,8 @@ def test_troops_do_not_trace_by_default(watcher):
     assert watcher.bdi_trace is False
 
 
-async def test_add_belief_keeps_the_others_and_replace_belief_does_not(watcher):
-    from pygomas.agents.bditroop import add_belief, replace_belief
+async def test_add_belief_keeps_the_others_and_update_belief_does_not(watcher):
+    from pygomas.agents.bditroop import add_belief, update_belief
 
     def values(name):
         return sorted(
@@ -195,6 +195,6 @@ async def test_add_belief_keeps_the_others_and_replace_belief_does_not(watcher):
     add_belief(watcher.bdi, "spotted", 2)
     add_belief(watcher.bdi, "spotted", 2)  # already believed: nothing changes
     await reason_until(watcher, lambda: len(values("spotted")) == 2)
-    replace_belief(watcher.bdi, "spotted", 3)
+    update_belief(watcher.bdi, "spotted", 3)
     await reason_until(watcher, lambda: len(values("spotted")) == 1)
     assert values("spotted")[0].startswith("spotted(3)")
