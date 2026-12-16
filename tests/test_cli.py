@@ -78,6 +78,22 @@ def test_wait_for_server():
         assert cli.wait_for_server("127.0.0.1", port, 5) is True
 
 
+def test_wait_for_server_when_refusing_takes_long(monkeypatch, capsys):
+    """On Windows a refused connection takes seconds: the wait is kept and the user told."""
+    import socket
+    import time
+
+    def slow_refusal(address, timeout=None):
+        time.sleep(timeout)
+        raise ConnectionRefusedError()
+
+    monkeypatch.setattr(socket, "create_connection", slow_refusal)
+    start = time.monotonic()
+    assert cli.wait_for_server("127.0.0.1", 1, 0.5) is False
+    assert time.monotonic() - start < 1.0
+    assert "Waiting for the XMPP server" in capsys.readouterr().out
+
+
 def test_run_without_a_server_says_what_to_do(tmp_path, monkeypatch):
     game = {"allied": [{"rank": "BDISoldier", "name": "s", "password": "x", "amount": 2}]}
     (tmp_path / "g.json").write_text(json.dumps(game))

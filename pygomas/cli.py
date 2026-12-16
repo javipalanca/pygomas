@@ -423,16 +423,18 @@ def wait_for_server(host, port, timeout):
     deadline = time.monotonic() + max(0.0, timeout)
     told = False
     while True:
+        # Never longer than the time left (on Windows a refused connection takes seconds)
+        left = deadline - time.monotonic()
         try:
-            with socket.create_connection((host, port), timeout=1):
+            with socket.create_connection((host, port), timeout=min(1.0, max(0.1, left))):
                 return True
         except OSError:
-            if time.monotonic() >= deadline:
-                return False
-            if not told:
+            if not told:  # also when the first attempt used up the whole wait
                 click.echo(f"Waiting for the XMPP server at {host}:{port} (start the manager)...")
                 told = True
-            time.sleep(0.5)
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(min(0.5, max(0.0, deadline - time.monotonic())))
 
 
 def split_game(config, processes):
