@@ -63,7 +63,8 @@ New:
   a CDN), with sunlight, shadows, ambient occlusion, tracers and muzzle flashes, an orbit
   camera that can follow a troop, and the same selection and mind panel as in 2D. Troops and
   packs can be animated glTF models (``pygomas manager --models DIR`` or ``pygomas replay
-  --models DIR``, with a ``manifest.json``); otherwise they are built from simple shapes.
+  --models DIR``, with a ``manifest.json``). pyGOMAS ships the soldiers and packs of its Unity
+  render, converted to glTF, with their animations.
 * Big games are faster: the field of view travels as compact lists with rounded numbers
   (perceptions are several times smaller), slixmpp escapes the text of messages with
   ``str.replace`` instead of character by character (``pygomas.xmpp_speedups``), and the

@@ -546,7 +546,9 @@ of its XMPP server.
    quality: use *LQ* on slow computers or with many troops. The 3D view needs WebGL and
    internet access: three.js comes from a CDN (jsDelivr) the first time the view opens.
 
-   The troops are built from simple shapes. To use your own models, put glTF files
+   The troops and packs are the models of the pyGOMAS Unity render (``pygomas/assets/models/``,
+   see its ``CREDITS.md``); without them, the view builds troops from simple shapes. To use
+   your own models, put glTF files
    (``.glb``) and a ``manifest.json`` in a directory, and give it to the manager or to the
    replay with ``--models <dir>`` (or the ``PYGOMAS_MODELS`` environment variable). The
    viewer serves them at ``/models/``; a ``manifest.json`` in ``pygomas/assets/models/`` is

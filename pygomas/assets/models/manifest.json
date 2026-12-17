@@ -1,6 +1,14 @@
 {
-  "troops": {},
-  "height": 0.9,
+  "troops": {
+    "soldier": "soldier.glb",
+    "medic": {"allied": "medic_allied.glb", "axis": "medic_axis.glb"},
+    "fieldops": {"allied": "fieldops_allied.glb", "axis": "fieldops_axis.glb"}
+  },
+  "tint": {"allied": "#ff7a5c", "axis": "#9ec0ff"},
+  "untinted": ["head", "gun"],
+  "packs": {"medic": "medkit.glb", "ammo": "ammo.glb"},
+  "pack_size": 0.55,
+  "height": 0.95,
   "yaw": 90,
-  "clips": {}
+  "clips": {"idle": "^Idle$", "walk": "^Walk$", "run": "^Run$", "fire": "^Firing$", "death": "^Die(Back|Front)$"}
 }
