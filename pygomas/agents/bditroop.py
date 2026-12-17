@@ -1,39 +1,43 @@
+"""The troop agent: a BDI mind that plays in a world kept by the manager.
+
+Since 0.7.0 the manager is the referee: it moves the troops, counts their health and ammo
+and decides what their shots hit. A troop sends **commands** (``.goto``, ``.shoot``...)
+and receives **perceptions**; its body (``health``, ``ammo``, ``movement``,
+``destinations``, ``fov_objects``) is a read-only copy of what the manager says.
+"""
+
+import asyncio
 import json
 import random
 from collections import deque
 
 import agentspeak as asp
 from loguru import logger
-from numpy import arctan2, cos, sin
-from pygomas.behaviours import OneShotBehaviour, PeriodicBehaviour, CyclicBehaviour
 from spade.message import Message
 from spade.template import Template
 from spade_bdi.bdi import BDIAgent
-from spade_bdi.bdi_behaviour import BDIBehaviour
 
+from pygomas.agents.inspection import MindTracer, mind
 from pygomas.algorithms.jps import JPSAlgorithm
-from pygomas.behaviours import ResilientBDIBehaviour
-from pygomas.config import (
+from pygomas.behaviours import CyclicBehaviour, OneShotBehaviour, PeriodicBehaviour
+from pygomas.config import (  # noqa: F401  (CLASS_* re-exported: old imports)
+    CLASS_ENGINEER,
+    CLASS_FIELDOPS,
+    CLASS_MEDIC,
+    CLASS_NONE,
+    CLASS_SOLDIER,
     Config,
-    MIN_POWER,
-    MAX_POWER,
-    POWER_UNIT,
-    MIN_STAMINA,
-    MAX_STAMINA,
-    STAMINA_UNIT,
-    MIN_AMMO,
     MAX_AMMO,
-    MIN_HEALTH,
     MAX_HEALTH,
-    TEAM_NONE,
+    MIN_AMMO,
+    PACK_MEDICPACK,
+    PACK_NONE,
     TEAM_ALLIED,
-    TEAM_AXIS,
-    PRECISION_Z,
-    PRECISION_X,
+    TEAM_NONE,
 )
 from pygomas.map import TerrainMap
 from pygomas.ontology import Action, Belief, Performative, Service
-from pygomas.packs.pack import PACK_MEDICPACK, PACK_AMMOPACK, PACK_OBJPACK, PACK_NONE
+from pygomas.protocol import REPLY_TIMEOUT, parse_body, sent_by, sight
 from pygomas.utils.mobile import Mobile
 from pygomas.utils.sight import Sight
 from pygomas.utils.threshold import Threshold
@@ -43,19 +47,64 @@ from .agent import AbstractAgent, LONG_RECEIVE_WAIT
 DEFAULT_RADIUS = 20
 ESCAPE_RADIUS = 50
 
-INTERVAL_TO_MOVE = 0.05
+# Seconds between INIT messages while the troop waits for the match to start
+JOIN_RETRY = 2.0
 
 ARG_TEAM = 0
 
-CLASS_NONE = 0
-CLASS_SOLDIER = 1
-CLASS_MEDIC = 2
-CLASS_ENGINEER = 3
-CLASS_FIELDOPS = 4
+# Troops started by one process read the same map: load it and build its path
+# finder once. Both are only read after loading, so sharing them is safe.
+_shared_maps = {}
 
-MV_OK = 0
-MV_CANNOT_GET_POSITION = 1
-MV_ALREADY_IN_DEST = 2
+
+def load_shared_map(map_name, map_path=None):
+    """Return the (TerrainMap, JPSAlgorithm) of a map, loading it once per process."""
+    key = (map_name, map_path)
+    shared = _shared_maps.get(key)
+    if shared is None:
+        terrain = TerrainMap()
+        terrain.load_map(map_name, Config(map_path))
+        shared = (terrain, JPSAlgorithm(terrain.cost_terrain[:, :, 1]))
+        _shared_maps[key] = shared
+    return shared
+
+
+def _vector(values):
+    return Vector3D(x=float(values[0]), y=float(values[1]), z=float(values[2]))
+
+
+def _tuple(v):
+    return (v.x, v.y, v.z)
+
+
+def _belief_args(args):
+    return [tuple(a) if isinstance(a, list) else a for a in args]
+
+
+class ReadOnlyBody(AttributeError):
+    """Raised when a troop tries to change what only the manager decides."""
+
+
+# More pending intentions and belief changes than this: the troop is behind (see
+# apply_field_of_view)
+def update_belief(bdi, name, *args):
+    """Leave the single belief ``name(*args)`` (``-+name(...)``): a state of the troop.
+
+    The other beliefs with that name and number of arguments are removed.
+    """
+    bdi.set_belief(name, *args)  # update_belief in spade_bdi > 0.4.0; the same in 0.4.0
+
+
+def add_belief(bdi, name, *args):
+    """Add the belief ``name(*args)`` (``+name(...)``), keeping the others with that name."""
+    if hasattr(bdi, "add_belief"):
+        bdi.add_belief(name, *args)
+        return
+    # spade_bdi 0.4.0 has no add_belief: add it the way later versions do
+    term = bdi._percept(name, args)
+    if not any(asp.unifies(term, b) for b in bdi._pending_beliefs(term.literal_group())):
+        bdi._queue(asp.Trigger.addition, term)
+        bdi.wake()
 
 
 class BDITroop(AbstractAgent, BDIAgent):
@@ -70,9 +119,16 @@ class BDITroop(AbstractAgent, BDIAgent):
         service_jid="cservice@localhost",
         velocity_value=3,
         *args,
+        seed=None,
         **kwargs,
     ):
         AbstractAgent.__init__(self, jid, team=team, service_jid=service_jid)
+        # Random numbers of this troop (ASL .shuffle, control points, escapes...). With a seed
+        # each troop gets its own sequence, whatever the other troops do.
+        self.rng = random.Random("{}:{}".format(seed, jid)) if seed is not None else random.Random()
+        # The bdi.* events (BDI inspector of the web interface) cost time in every cycle:
+        # off unless asked for with trace=True.
+        kwargs.setdefault("trace", False)
         BDIAgent.__init__(self, jid=jid, password=passwd, asl=asl, **kwargs)
         self.pause_bdi()
 
@@ -83,31 +139,28 @@ class BDITroop(AbstractAgent, BDIAgent):
         self.service = service_jid
         self.map_path = map_path
 
-        # Variable indicating if this agent is carrying the objective pack (flag)
-        self.is_objective_carried = False
-
-        # List of objects in the agent's Field Of Vision
+        # The body, as the manager last described it (read-only: see the properties)
+        self._health = MAX_HEALTH
+        self._ammo = MAX_AMMO
+        self._power = 0
+        self._carrying = False
+        self.movement = Mobile(velocity_value)
+        self.velocity_value = velocity_value
+        # Cells of the path the troop is walking (from the manager)
+        self.destinations = deque()
+        # List of objects in the agent's Field Of Vision (Sight objects)
         self.fov_objects = []
+        # Game time of the last perception
+        self.game_time = 0.0
+        # The mind of the troop for the web viewer (traced only while somebody looks at it)
+        self.mind_tracer = MindTracer(self)
 
         # Current aimed enemy
         self.aimed_agent = None  # Sight
 
         self.eclass = 0
-        self.health = 0
-        self.protection = 0
-        self.stamina = 0
-        self.power = 0
-        self.ammo = 0
-
-        # Variable indicating if agent is fighting at this moment
         self.is_fighting = False
-
-        # Variable indicating if agent is escaping at this moment
         self.is_escaping = False
-
-        # Current position, direction, and so on...
-        self.movement = Mobile()
-        self.velocity_value = velocity_value
 
         self.soldiers_count = 0
         self.medics_count = 0
@@ -118,18 +171,103 @@ class BDITroop(AbstractAgent, BDIAgent):
         # Limits of some variables (to trigger some events)
         self.threshold = Threshold()
 
-        # Current Map
+        # Current Map (read it to plan; the manager decides where troops can walk)
         self.map = None  # TerrainMap
+        self.path_finder = None
 
-        # Destination Queue
-        self.destinations = deque()
+        # Requests to the service agent made so far (each one has its own thread)
+        self.service_requests = 0
 
-    def add_behaviour(self, behaviour, template=None):
-        # BDIAgent always creates a plain BDIBehaviour, which dies on the first plan failure
-        # (e.g. a test goal with no match in the student's ASL). Use the resilient one.
-        if type(behaviour) is BDIBehaviour:
-            behaviour = ResilientBDIBehaviour()
-        super().add_behaviour(behaviour, template)
+        # Commands for the manager, sent in order by CommandSenderBehaviour
+        self._commands = asyncio.Queue()
+        self.perceptions = 0
+
+    # ------------------------------------------------------------------ the body (read-only)
+
+    @property
+    def health(self):
+        """Current health, as the manager says. Troops cannot change it."""
+        return self._health
+
+    @health.setter
+    def health(self, value):
+        raise ReadOnlyBody("the health of a troop is decided by the manager")
+
+    @property
+    def ammo(self):
+        """Current ammunition, as the manager says. Troops cannot change it."""
+        return self._ammo
+
+    @ammo.setter
+    def ammo(self, value):
+        raise ReadOnlyBody("the ammo of a troop is decided by the manager")
+
+    @property
+    def power(self):
+        """Power to drop packs, as the manager says."""
+        return self._power
+
+    @property
+    def is_objective_carried(self):
+        """Whether this troop carries the flag."""
+        return self._carrying
+
+    def get_health(self):
+        return self._health
+
+    def get_ammo(self):
+        return self._ammo
+
+    def get_power(self):
+        return self._power
+
+    # ------------------------------------------------------------------ commands
+
+    def command(self, cmd, **args):
+        """Send a command to the manager (it decides what happens). Returns at once."""
+        if self.is_alive():
+            self._commands.put_nowait(dict(args, cmd=cmd))
+
+    def goto(self, x, y, z):
+        """Walk to (x, y, z): the manager finds the path and moves the troop."""
+        self.command("goto", x=float(x), y=float(y), z=float(z))
+
+    def stop_moving(self):
+        self.command("stop")
+
+    def look_at(self, x, y, z):
+        self.command("look_at", x=float(x), y=float(y), z=float(z))
+
+    def turn(self, angle):
+        self.command("turn", angle=float(angle))
+
+    def shoot(self, shots, x, y, z):
+        """Shoot at (x, y, z). False if the troop has no ammo left (as far as it knows)."""
+        if self._ammo <= MIN_AMMO:
+            return False
+        shots = min(self.threshold.get_shot(), int(shots))
+        logger.info("{} shot!".format(self.name))
+        self.command("shoot", shots=shots, x=float(x), y=float(y), z=float(z))
+        return True
+
+    def drop_packs(self):
+        """Drop the packs of this troop's class (medics: medic packs, field ops: ammo)."""
+        self.command("drop")
+
+    class CommandSenderBehaviour(CyclicBehaviour):
+        async def run(self):
+            # Wake up now and then: SPADE waits for running behaviours when it stops an
+            # agent, and Ctrl+C took 5 s while this one waited for a command.
+            try:
+                command = await asyncio.wait_for(self.agent._commands.get(), timeout=0.5)
+            except asyncio.TimeoutError:
+                return
+            msg = Message(to=self.agent.manager)
+            msg.set_metadata(str(Performative.PERFORMATIVE), str(Performative.COMMAND))
+            msg.body = json.dumps(command)
+            await self.send(msg)
+
+    # ------------------------------------------------------------------ ASL actions
 
     def add_custom_actions(self, actions):
         @actions.add_function(".create_control_points", (tuple, float, int))
@@ -139,394 +277,102 @@ class BDITroop(AbstractAgent, BDIAgent):
             When this action is called, it creates an array of n random positions.
             Expects args to be [x,y,z],radius and number of points
             """
-
             center_x = int(center[0])
             center_z = int(center[2])
             radius = int(radius)
-
-            possible_positions = []
-
-            for i in range(center_x - radius, center_x + radius):
-                for j in range(center_z - radius, center_z + radius):
-                    if self.map.can_walk(i, j):
-                        possible_positions.append((i, 0, j))
-
-            control_points = random.sample(possible_positions, n)
-
-            logger.info(
-                "[{}] Control points: {}".format(self.jid.local, control_points)
-            )
+            possible_positions = [
+                (i, 0, j)
+                for i in range(center_x - radius, center_x + radius)
+                for j in range(center_z - radius, center_z + radius)
+                if self.map.can_walk(i, j)
+            ]
+            control_points = self.rng.sample(possible_positions, n)
+            logger.info("[{}] Control points: {}".format(self.jid.local, control_points))
             return tuple(control_points)
 
         @actions.add_function(".shuffle", (tuple))
         def _shuffle(a_tuple):
-            """
-            Randomly shuffle a tuple
-            """
-            a_list = [i for i in a_tuple]
-            random.shuffle(a_list)
+            """Randomly shuffle a tuple"""
+            a_list = list(a_tuple)
+            self.rng.shuffle(a_list)
             return tuple(a_list)
 
         @actions.add_function(".random_shift", (tuple))
         def _random_shift(a_tuple):
-            """
-            Randomly shift a tuple
-            """
+            """Randomly shift a tuple"""
             rotated = deque(a_tuple)
-            rotated.rotate(random.randint(-10, 10))
+            rotated.rotate(self.rng.randint(-10, 10))
             return tuple(rotated)
 
         @actions.add(".goto", 1)
         def _goto(agent, term, intention):
-            """Sets the PyGomas destination. Expects args to be (x,y,z)"""
+            """Go to (x, y, z). The manager finds the path; target_reached(...) is added
+            when the troop arrives."""
             args = asp.grounded(term.args, intention.scope)
-            self.movement.destination.x = args[0][0]
-            self.movement.destination.y = args[0][1]
-            self.movement.destination.z = args[0][2]
-            start = (self.movement.position.x, self.movement.position.z)
-            end = (self.movement.destination.x, self.movement.destination.z)
-
-            if self.check_static_position(x=end[0], z=end[1]):
-                path = self.path_finder.get_path(start, end)
-                if path:
-                    self.destinations = deque(path)
-                    x, z = path[0]
-                    self.movement.calculate_new_orientation(Vector3D(x=x, y=0, z=z))
-                    self.bdi.set_belief(
-                        Belief.DESTINATION, tuple((args[0][0], args[0][1], args[0][2]))
-                    )
-                    self.bdi.set_belief(
-                        Belief.VELOCITY,
-                        tuple(
-                            (
-                                self.movement.velocity.x,
-                                self.movement.velocity.y,
-                                self.movement.velocity.z,
-                            )
-                        ),
-                    )
-                    self.bdi.set_belief(
-                        Belief.HEADING,
-                        tuple(
-                            (
-                                self.movement.heading.x,
-                                self.movement.heading.y,
-                                self.movement.heading.z,
-                            )
-                        ),
-                    )
-                else:
-                    self.destinations = deque()
-                    self.movement.destination.x = self.movement.position.x
-                    self.movement.destination.y = self.movement.position.y
-                    self.movement.destination.z = self.movement.position.z
-            else:
-                logger.warning(f"[{self.jid.local}] goto: can't walk to {end}")
+            self.goto(args[0][0], args[0][1], args[0][2])
             yield
 
         @actions.add(".shoot", 2)
         def _shoot(agent, term, intention):
-            """
-            The agent shoots in the direction at which he is aiming.
-
-            This method sends a FIPA INFORM message to Manager.
-            Once message is sent, the variable ammo is decremented.
-
-            :param shot_num: number of shots
-            :param X,Y,Z: position at which to shoot
-            :type shot_num: int
-            :type X,Y,Z: list of float
-            :returns True (shot done) | False (cannot shoot, has no ammo)
-            :rtype bool
-            """
+            """Shoot ``shots`` shots at (x, y, z). The manager decides what they hit."""
             args = asp.grounded(term.args, intention.scope)
-
-            shot_num = args[0]
-            victim_x = args[1][0]
-            victim_y = args[1][1]
-            victim_z = args[1][2]
-
-            class ShootBehaviour(OneShotBehaviour):
-                async def run(self):
-                    if self.agent.ammo <= MIN_AMMO:
-                        return False
-
-                    shots = min(self.agent.threshold.get_shot(), shot_num)
-                    # Fill the REQUEST message
-                    msg = Message()
-                    msg.to = self.agent.manager
-                    msg.set_metadata(str(Performative.PERFORMATIVE), str(Performative.SHOOT))
-                    content = {
-                        Belief.NAME: self.agent.name,
-                        Action.AIM: self.agent.threshold.get_aim(),
-                        Action.SHOTS: shots,
-                        Action.X: victim_x,
-                        Action.Y: victim_y,
-                        Action.Z: victim_z,
-                    }
-                    logger.info("{} shot!".format(content[Belief.NAME]))
-                    msg.body = json.dumps(content)
-                    if self.agent.is_alive():
-                        await self.send(msg)
-
-                    self.agent.decrease_ammo(shots)
-                    return True
-
-            b = ShootBehaviour()
-            self.add_behaviour(b)
+            self.shoot(args[0], args[1][0], args[1][1], args[1][2])
             yield
 
         @actions.add(".register_service", 1)
         def _register_service(agent, term, intention):
-            """Register the service specified by <service>.
-
-            :param service: service to register
-            :type service: str
-
-            """
+            """Register the service specified by <service>."""
             args = asp.grounded(term.args, intention.scope)
-            service = str(args[0])
-            self.register_service(service)
+            self.register_service(str(args[0]))
             yield
 
         @actions.add(".get_service", 1)
         def _get_service(agent, term, intention):
-            """Request for troop agents that offer the service specified by
-            <service>. This action sends a FIPA REQUEST
-            message to the service agent asking for those who offer the
-            <service> service.
-
-            :param service: service requested
-            :type service: str
-
-            """
+            """Ask the service agent which troops of our team offer <service>."""
             args = asp.grounded(term.args, intention.scope)
             service = str(args[0])
-
-            class GetServiceBehaviour(OneShotBehaviour):
-                async def run(self):
-                    msg = Message()
-                    msg.set_metadata(str(Performative.PERFORMATIVE), str(Performative.GET))
-                    msg.to = self.agent.service_jid
-                    msg.body = json.dumps(
-                        {Belief.NAME: service, Belief.TEAM: self.agent.team}
-                    )
-                    if self.agent.is_alive():
-                        await self.send(msg)
-                    result = await self.receive(timeout=LONG_RECEIVE_WAIT)
-                    if result:
-                        result = json.loads(result.body)
-                        logger.info(
-                            "{} got {} troops that offer {} service: {}".format(
-                                self.agent.name, len(result), service, result
-                            )
-                        )
-                        self.agent.bdi.set_belief(service, tuple(result))
-                    else:
-                        self.agent.bdi.set_belief(service, tuple())
-
-            t = Template()
-            t.set_metadata(str(Performative.PERFORMATIVE), str(service))
-            b = GetServiceBehaviour()
-            self.add_behaviour(b, t)
+            self.request_service(service, belief=service)
             yield
 
         @actions.add(".get_medics", 0)
         def _get_medics(agent, term, intention):
-            """Request for medic agents. This action sends a FIPA REQUEST
-            message to the service agent asking for those who offer the
-            Medic service.
-            """
-
-            class GetMedicBehaviour(OneShotBehaviour):
-                async def run(self):
-                    msg = Message()
-                    msg.set_metadata(str(Performative.PERFORMATIVE), str(Performative.GET))
-                    msg.to = self.agent.service_jid
-                    msg.body = json.dumps(
-                        {Belief.NAME: Service.MEDIC, Belief.TEAM: self.agent.team}
-                    )
-                    if self.agent.is_alive():
-                        await self.send(msg)
-                    result = await self.receive(timeout=LONG_RECEIVE_WAIT)
-                    if result:
-                        result = json.loads(result.body)
-                        self.agent.medics_count = len(result)
-                        logger.info(
-                            "{} got {} medics: {}".format(
-                                self.agent.name, self.agent.medics_count, result
-                            )
-                        )
-                        self.agent.bdi.set_belief(Belief.MY_MEDICS, tuple(result))
-                    else:
-                        self.agent.bdi.set_belief(Belief.MY_MEDICS, tuple())
-                        self.agent.medics_count = 0
-
-            t = Template()
-            t.set_metadata(str(Performative.PERFORMATIVE), str(Performative.CFM))
-            b = GetMedicBehaviour()
-            self.add_behaviour(b, t)
+            """Ask the service agent for the medics of our team."""
+            self.request_service(Service.MEDIC, Belief.MY_MEDICS, count_attr="medics_count")
             yield
 
         @actions.add(".get_fieldops", 0)
         def _get_fieldops(agent, term, intention):
-            """Request for fieldop agents. This action sends a FIPA REQUEST
-            message to the service agent asking for those who offer the
-            Ammo service.
-            """
-
-            class GetFieldopsBehaviour(OneShotBehaviour):
-                async def run(self):
-                    msg = Message()
-                    msg.set_metadata(str(Performative.PERFORMATIVE), str(Performative.GET))
-                    msg.to = self.agent.service_jid
-                    msg.body = json.dumps(
-                        {Belief.NAME: Service.AMMO, Belief.TEAM: self.agent.team}
-                    )
-                    if self.agent.is_alive():
-                        await self.send(msg)
-                    result = await self.receive(timeout=LONG_RECEIVE_WAIT)
-                    if result:
-                        result = json.loads(result.body)
-                        self.agent.fieldops_count = len(result)
-                        logger.info(
-                            "{} got {} fieldops: {}".format(
-                                self.agent.name, self.agent.fieldops_count, result
-                            )
-                        )
-                        self.agent.bdi.set_belief(Belief.MY_FIELDOPS, tuple(result))
-                    else:
-                        self.agent.bdi.set_belief(Belief.MY_FIELDOPS, tuple())
-                        self.agent.fieldops_count = 0
-
-            t = Template()
-            t.set_metadata(str(Performative.PERFORMATIVE), str(Performative.CFA))
-            b = GetFieldopsBehaviour()
-            self.add_behaviour(b, t)
+            """Ask the service agent for the field ops of our team."""
+            self.request_service(Service.AMMO, Belief.MY_FIELDOPS, count_attr="fieldops_count")
             yield
 
         @actions.add(".get_backups", 0)
         def _get_backups(agent, term, intention):
-            """Request for backup agents. This action sends a FIPA REQUEST
-            message to the service agent asking for those who offer the
-            Backup service.
-            """
-
-            class GetBackupBehaviour(OneShotBehaviour):
-                async def run(self):
-                    msg = Message()
-                    msg.set_metadata(str(Performative.PERFORMATIVE), str(Performative.GET))
-                    msg.to = self.agent.service_jid
-                    msg.body = json.dumps(
-                        {Belief.NAME: Service.BACKUP, Belief.TEAM: self.agent.team}
-                    )
-                    if self.agent.is_alive():
-                        await self.send(msg)
-                    result = await self.receive(timeout=LONG_RECEIVE_WAIT)
-                    if result:
-                        result = json.loads(result.body)
-                        self.agent.soldiers_count = len(result)
-                        logger.info(
-                            "{} got {} soldiers: {}".format(
-                                self.agent.name, self.agent.soldiers_count, result
-                            )
-                        )
-                        self.agent.bdi.set_belief(Belief.MY_BACKUPS, tuple(result))
-                    else:
-                        self.agent.bdi.set_belief(Belief.MY_BACKUPS, tuple())
-                        self.agent.soldiers_count = 0
-
-            t = Template()
-            t.set_metadata(str(Performative.PERFORMATIVE), str(Performative.CFB))
-            b = GetBackupBehaviour()
-            self.add_behaviour(b, t)
+            """Ask the service agent for the soldiers of our team."""
+            self.request_service(Service.BACKUP, Belief.MY_BACKUPS, count_attr="soldiers_count")
             yield
 
         @actions.add(".look_at", 1)
         def _look_at(agent, term, intention):
-            """
-            Look at a point.
-
-            :param position: Point to look at.
-            :type position: tuple (x,y,z)
-
-            """
-
+            """Look at a point (x, y, z)."""
             args = asp.grounded(term.args, intention.scope)
-            point = args[0]
-
-            point_x = point[0]
-            point_z = point[2]
-
-            look_at_z, look_at_x = (
-                point_z - self.movement.position.z,
-                point_x - self.movement.position.x,
-            )
-
-            self.movement.heading = Vector3D(x=look_at_x, y=0, z=look_at_z)
-            self.movement.heading.normalize()
-            self.bdi.set_belief(
-                Belief.HEADING,
-                tuple(
-                    (
-                        self.movement.heading.x,
-                        self.movement.heading.y,
-                        self.movement.heading.z,
-                    )
-                ),
-            )
+            self.look_at(args[0][0], args[0][1], args[0][2])
             yield
 
         @actions.add(".turn", 1)
         def _turn(agent, term, intention):
-            """
-            Turns an agent orientation given an angle.
-
-            :param angle: angle to turn, in radians.
-            :type angle: float (from -pi to pi)
-
-            """
-
+            """Turn the heading by an angle in radians (from -pi to pi)."""
             args = asp.grounded(term.args, intention.scope)
-            angle = args[0]
-            z = self.movement.heading.z
-            x = self.movement.heading.x
-            if z == 0 and x == 0:
-                self.movement.heading.z = random.random()
-                self.movement.heading.x = random.random()
-            atan_angle = arctan2(z, x)
-            atan_angle += angle
-            norm = self.movement.heading.length()
-            self.movement.heading.x = norm * cos(atan_angle)
-            self.movement.heading.z = norm * sin(atan_angle)
-            self.bdi.set_belief(
-                Belief.HEADING,
-                tuple(
-                    (
-                        self.movement.heading.x,
-                        self.movement.heading.y,
-                        self.movement.heading.z,
-                    )
-                ),
-            )
+            self.turn(args[0])
             yield
 
         @actions.add(".stop", 0)
         def _stop(agent, term, intention):
-            """Stops the PyGomas agent."""
-            self.destinations = deque()
-            self.movement.destination.x = self.movement.position.x
-            self.movement.destination.y = self.movement.position.y
-            self.movement.destination.z = self.movement.position.z
+            """Stop walking."""
+            self.stop_moving()
             yield
 
-        @actions.add_function(
-            ".delete",
-            (
-                int,
-                tuple,
-            ),
-        )
+        @actions.add_function(".delete", (int, tuple))
         def _delete(index, tuple_):
             if index == 0:
                 return tuple_[1:]
@@ -537,47 +383,36 @@ class BDITroop(AbstractAgent, BDIAgent):
 
         super().add_custom_actions(actions)
 
-    async def start(self, auto_register=True):
-        self.health = MAX_HEALTH
-        self.protection = 25
-        self.stamina = MAX_STAMINA
-        self.power = MAX_POWER
-        self.ammo = MAX_AMMO
+    # ------------------------------------------------------------------ lifecycle
 
+    async def start(self, auto_register=True, **kwargs):
         # Send a welcome message, and wait for the beginning of match
-        self.add_behaviour(self.CreateBasicTroopBehaviour())
+        self.join_behaviour = self.CreateBasicTroopBehaviour(period=JOIN_RETRY)
+        self.add_behaviour(self.join_behaviour)
 
-        # Behaviour to get the objective of the game, to create the corresponding task
-        t = Template()
-        t.set_metadata(str(Performative.PERFORMATIVE), str(Performative.OBJECTIVE))
-        self.add_behaviour(self.ObjectiveBehaviour(), t)
+        for performative, behaviour in (
+            (Performative.INIT, self.InitResponderBehaviour()),
+            (Performative.OBJECTIVE, self.ObjectiveBehaviour()),
+            (Performative.PERCEPTION, self.PerceptionBehaviour()),
+            (Performative.GAME, self.GameFinishedBehaviour()),
+            (Performative.INSPECT, self.InspectBehaviour()),
+        ):
+            t = Template()
+            t.set_metadata(str(Performative.PERFORMATIVE), str(performative))
+            self.add_behaviour(behaviour, t)
+        self.add_behaviour(self.CommandSenderBehaviour())
 
-        t = Template()
-        t.set_metadata(str(Performative.PERFORMATIVE), str(Performative.INIT))
-        self.add_behaviour(self.InitResponderBehaviour(), t)
+        await super().start(auto_register, **kwargs)
 
-        # Behaviour to listen to manager if game has finished
-        t = Template()
-        t.set_metadata(str(Performative.PERFORMATIVE), str(Performative.GAME))
-        self.add_behaviour(self.GameFinishedBehaviour(), t)
+    class CreateBasicTroopBehaviour(PeriodicBehaviour):
+        """Register the services and send INIT to the manager until the match starts.
 
-        # Behaviour to handle Shot messages
-        t = Template()
-        t.set_metadata(str(Performative.PERFORMATIVE), str(Performative.SHOOT))
-        self.add_behaviour(self.ShootResponderBehaviour(period=0), t)
+        Messages to an agent that is not connected yet are lost, so a troop started
+        before the manager (or its service agent) would wait forever: it repeats both
+        every ``JOIN_RETRY`` seconds until the manager sends the map. Repeats are
+        ignored by the manager and the service agent.
+        """
 
-        # Behaviour to inform manager our position, status, and so on
-        t = Template()
-        t.set_metadata(str(Performative.PERFORMATIVE), str(Performative.DATA))
-        self.add_behaviour(self.DataFromTroopBehaviour(period=INTERVAL_TO_MOVE), t)
-
-        # Behaviour to increment inner variables (Power, Stamina and Health Bars)
-        # self.agent.Launch_BarsAddOn_InnerBehaviour()
-        self.add_behaviour(self.RestoreBehaviour(period=1))
-
-        await super().start(auto_register)
-
-    class CreateBasicTroopBehaviour(OneShotBehaviour):
         async def run(self):
             if self.agent.service_types is not None:
                 for service in self.agent.service_types:
@@ -599,664 +434,354 @@ class BDITroop(AbstractAgent, BDIAgent):
             logger.trace(f"Sending init message: {msg}")
             await self.send(msg)
 
-    class MoveBehaviour(PeriodicBehaviour):
-        async def run(self):
-            if len(self.agent.destinations) > 0:
-                absx = abs(
-                    self.agent.destinations[0][0] - self.agent.movement.position.x
-                )
-                absz = abs(
-                    self.agent.destinations[0][1] - self.agent.movement.position.z
-                )
-                if (absx < PRECISION_X) and (absz < PRECISION_Z):
-                    x, z = self.agent.destinations.popleft()
-                    self.agent.movement.position = Vector3D(x=x, y=0, z=z)
-                    self.agent.bdi.set_belief(
-                        Belief.POSITION,
-                        tuple(
-                            (
-                                self.agent.movement.position.x,
-                                self.agent.movement.position.y,
-                                self.agent.movement.position.z,
-                            )
-                        ),
-                    )
-
-                    if len(self.agent.destinations) == 0:
-                        self.agent.bdi.set_belief(
-                            Belief.TARGET_REACHED,
-                            tuple(
-                                (
-                                    self.agent.movement.destination.x,
-                                    self.agent.movement.destination.y,
-                                    self.agent.movement.destination.z,
-                                )
-                            ),
-                        )
-                    else:
-                        x, z = self.agent.destinations[0]
-                    self.agent.compare_orientation(x, z)
-                else:
-                    move_result = self.agent.move(INTERVAL_TO_MOVE)
-                    if move_result == MV_CANNOT_GET_POSITION:
-                        self.agent.escape_barrier()
-
     class InitResponderBehaviour(CyclicBehaviour):
         async def run(self):
             msg = await self.receive(timeout=LONG_RECEIVE_WAIT)
-            if msg:
-                map_name = json.loads(msg.body)[Action.MAP]
+            if not self.agent.from_manager(msg):
+                return
+            content = parse_body(msg, Action.MAP)
+            if content:
+                self.agent.join_behaviour.kill()
                 logger.info("[" + self.agent.name + "]: Beginning to fight")
-                self.agent.map = TerrainMap()
-                config = Config(self.agent.map_path)
-                self.agent.map.load_map(map_name, config)
-                # self.agent.path_finder = AAlgorithm(self.agent.map.terrain[:, :, 1])
-                # self.agent.path_finder = JPSAlgorithm(self.agent.map.terrain[:, :, 1])
-                self.agent.path_finder = JPSAlgorithm(
-                    self.agent.map.cost_terrain[:, :, 1]
+                self.agent.map, self.agent.path_finder = load_shared_map(
+                    content[Action.MAP], self.agent.map_path
                 )
-                self.agent.movement = Mobile(self.agent.velocity_value)
                 self.agent.movement.set_size(
                     self.agent.map.get_size_x(), self.agent.map.get_size_z()
                 )
-                self.agent.generate_spawn_position()
-
-                t = Template()
-                t.set_metadata(str(Performative.PERFORMATIVE), str(Performative.MOVE))
-                self.agent.add_behaviour(
-                    self.agent.MoveBehaviour(period=INTERVAL_TO_MOVE), t
-                )
-
                 self.kill()
-                self.agent.resume_bdi()
 
-    # Behaviour to get the objective of the game, to create the corresponding task
     class ObjectiveBehaviour(CyclicBehaviour):
+        """The match starts: the initial beliefs of the game mode and the first perception."""
+
         async def run(self):
             logger.info("{} waiting for objective.".format(self.agent.name))
             msg = await self.receive(timeout=LONG_RECEIVE_WAIT)
-            if msg:
-                content = json.loads(msg.body)
-                if self.agent.bdi_enabled:
-                    if self.agent.team == TEAM_ALLIED:
-                        x = (
-                            (
-                                self.agent.map.allied_base.get_end_x()
-                                - self.agent.map.allied_base.get_init_x()
-                            )
-                            / 2
-                        ) + self.agent.map.allied_base.get_init_x()
-                        y = (
-                            (
-                                self.agent.map.allied_base.get_end_y()
-                                - self.agent.map.allied_base.get_init_y()
-                            )
-                            / 2
-                        ) + self.agent.map.allied_base.get_init_y()
-                        z = (
-                            (
-                                self.agent.map.allied_base.get_end_z()
-                                - self.agent.map.allied_base.get_init_z()
-                            )
-                            / 2
-                        ) + self.agent.map.allied_base.get_init_z()
-                    elif self.agent.team == TEAM_AXIS:
-                        x = (
-                            (
-                                self.agent.map.axis_base.get_end_x()
-                                - self.agent.map.axis_base.get_init_x()
-                            )
-                            / 2
-                        ) + self.agent.map.axis_base.get_init_x()
-                        y = (
-                            (
-                                self.agent.map.axis_base.get_end_y()
-                                - self.agent.map.axis_base.get_init_y()
-                            )
-                            / 2
-                        ) + self.agent.map.axis_base.get_init_y()
-                        z = (
-                            (
-                                self.agent.map.axis_base.get_end_z()
-                                - self.agent.map.axis_base.get_init_z()
-                            )
-                            / 2
-                        ) + self.agent.map.axis_base.get_init_z()
-                    self.agent.bdi.set_belief(Belief.NAME, self.agent.name)
-                    self.agent.bdi.set_belief(Belief.TEAM, self.agent.team)
-                    self.agent.bdi.set_belief(Belief.CLASS, self.agent.eclass)
-                    self.agent.bdi.set_belief(Belief.BASE, tuple((x, y, z)))
-                    self.agent.bdi.set_belief(
-                        Belief.POSITION,
-                        tuple(
-                            (
-                                self.agent.movement.position.x,
-                                self.agent.movement.position.y,
-                                self.agent.movement.position.z,
-                            )
-                        ),
-                    )
-                    self.agent.bdi.set_belief(Belief.HEALTH, self.agent.health)
-                    self.agent.bdi.set_belief(Belief.AMMO, self.agent.ammo)
-                    self.agent.bdi.set_belief(
-                        Belief.THRESHOLD_HEALTH, self.agent.threshold.health
-                    )
-                    self.agent.bdi.set_belief(Belief.THRESHOLD_AMMO, self.agent.threshold.ammo)
-                    self.agent.bdi.set_belief(Belief.THRESHOLD_AIM, self.agent.threshold.aim)
-                    self.agent.bdi.set_belief(
-                        Belief.THRESHOLD_SHOTS, self.agent.threshold.shot
-                    )
-                    self.agent.bdi.set_belief(
-                        Belief.FLAG, tuple((content[Action.X], content[Action.Y], content[Action.Z]))
-                    )
-                logger.info(
-                    "Team: {}, agent: {}, has its objective at {}".format(
-                        self.agent.team, self.agent.name, content
-                    )
+            if not self.agent.from_manager(msg):
+                return
+            content = parse_body(msg, "beliefs", "perception")
+            if content is None:
+                return
+            agent = self.agent
+            if agent.bdi is not None:
+                update_belief(agent.bdi, Belief.NAME, agent.name)
+                update_belief(agent.bdi, Belief.TEAM, agent.team)
+                update_belief(agent.bdi, Belief.CLASS, agent.eclass)
+                update_belief(agent.bdi, Belief.THRESHOLD_HEALTH, agent.threshold.health)
+                update_belief(agent.bdi, Belief.THRESHOLD_AMMO, agent.threshold.ammo)
+                update_belief(agent.bdi, Belief.THRESHOLD_AIM, agent.threshold.aim)
+                update_belief(agent.bdi, Belief.THRESHOLD_SHOTS, agent.threshold.shot)
+            agent.apply_perception(content["perception"], initial=True)
+            if agent.bdi is not None:
+                # The mode's beliefs last: flag(F) starts the plans of the default ASL
+                for name, value in content["beliefs"].items():
+                    value = tuple(value) if isinstance(value, list) else value
+                    update_belief(agent.bdi, name, value)
+            logger.info(
+                "Team: {}, agent: {}, has its objective: {}".format(
+                    agent.team, agent.name, content["beliefs"]
                 )
-                self.kill()
+            )
+            agent.resume_bdi()
+            self.kill()
 
-    # Behaviour to listen to manager if game has finished
+    class PerceptionBehaviour(CyclicBehaviour):
+        async def run(self):
+            msg = await self.receive(timeout=LONG_RECEIVE_WAIT)
+            if not self.agent.from_manager(msg):
+                return
+            perception = parse_body(msg, "body", "fov", "events")
+            # A perception is the whole state of the troop: if more arrived while it was
+            # busy, only the newest one matters (with the events of all of them). Reading
+            # them one by one, a slow troop (hundreds of troops in a process) fell further
+            # and further behind, reacting to what happened a minute ago.
+            events = list(perception["events"]) if perception is not None else []
+            while self.mailbox_size() > 0:
+                newer = await self.receive(timeout=0)
+                if not self.agent.from_manager(newer):
+                    continue
+                newer = parse_body(newer, "body", "fov", "events")
+                if newer is not None:
+                    events += newer["events"]
+                    perception = newer
+            if perception is not None:
+                perception["events"] = events
+                await self.agent.process_perception(perception)
+
+    class InspectBehaviour(CyclicBehaviour):
+        """Answer the manager with the BDI state of the troop (the web viewer shows it)."""
+
+        async def run(self):
+            msg = await self.receive(timeout=2)
+            tracer = self.agent.mind_tracer
+            if msg is None:
+                tracer.idle()
+                return
+            if not self.agent.from_manager(msg):
+                return
+            content = parse_body(msg)
+            if content is None:
+                return
+            try:
+                since = int(content.get("since", 0))
+            except (TypeError, ValueError):
+                since = 0
+            data = mind(self.agent, since=since, plans=bool(content.get("plans", True)))
+            reply = Message(to=str(msg.sender), thread=msg.thread)
+            reply.set_metadata(str(Performative.PERFORMATIVE), str(Performative.INSPECTION))
+            reply.body = json.dumps(data, separators=(",", ":"), default=str)
+            await self.send(reply)
+
     class GameFinishedBehaviour(CyclicBehaviour):
         async def run(self):
             msg = await self.receive(timeout=LONG_RECEIVE_WAIT)
-            if msg:
+            if self.agent.from_manager(msg):
                 logger.info("[" + self.agent.name + "]: Bye!")
                 await self.agent.die()
                 self.kill()
 
-    # Behaviour to handle Shot messages
-    class ShootResponderBehaviour(PeriodicBehaviour):
-        async def run(self):
-            msg = await self.receive(timeout=LONG_RECEIVE_WAIT)
-            if msg:
-                content = json.loads(msg.body)
-                decrease_health = int(content[Action.DEC_HEALTH])
-                self.agent.decrease_health(decrease_health)
-                logger.info(
-                    "Agent {} has been hit by a shot! Loses {} health points ({}).".format(
-                        self.agent.name, decrease_health, self.agent.health
-                    )
-                )
+    async def die(self):
+        if not self.is_alive():
+            return
+        if self.perceptions:
+            logger.info("[{}] {} perceptions received".format(self.name, self.perceptions))
+        await super().die()
 
-                if self.agent.health <= 0:
-                    logger.success(self.agent.name + ": DEAD!!")
-                    if self.agent.is_objective_carried:
-                        self.agent.bdi.remove_belief(Belief.FLAG_TAKEN)
-                        self.agent.is_objective_carried = False
-                        logger.info(
-                            "Agent {} loses the objective.".format(self.agent.name)
-                        )
-                    await self.agent.die()
+    # ------------------------------------------------------------------ perceptions
 
-                self.agent.perform_injury_action()
+    async def process_perception(self, perception):
+        if self.apply_perception(perception):
+            logger.success(self.name + ": DEAD!!")
+            await self.die()
 
-    # Behaviour to inform JGomasManager our position, status, and so on
-    class DataFromTroopBehaviour(PeriodicBehaviour):
-        async def run(self):
-            try:
-                if not self.agent.movement:
-                    return
-                content = {
-                    Belief.NAME: self.agent.name,
-                    Action.X: self.agent.movement.position.x,
-                    Action.Y: self.agent.movement.position.y,
-                    Action.Z: self.agent.movement.position.z,
-                    Action.VEL_X: self.agent.movement.velocity.x,
-                    Action.VEL_Y: self.agent.movement.velocity.y,
-                    Action.VEL_Z: self.agent.movement.velocity.z,
-                    Action.HEAD_X: self.agent.movement.heading.x,
-                    Action.HEAD_Y: self.agent.movement.heading.y,
-                    Action.HEAD_Z: self.agent.movement.heading.z,
-                    Belief.HEALTH: self.agent.health,
-                    Belief.AMMO: self.agent.ammo,
-                }
-                msg = Message(to=self.agent.manager)
-                msg.set_metadata(str(Performative.PERFORMATIVE), str(Performative.DATA))
-                msg.body = json.dumps(content)
+    def apply_perception(self, perception, initial=False):
+        """Update the body and the beliefs from a perception of the manager.
 
-                if self.agent.is_alive():
-                    await self.send(msg)
+        Returns True if the troop died. Beliefs are only set when they change (except the
+        field of view, perceived again every time).
+        """
+        self.perceptions += 1
+        self.game_time = float(perception.get("t", self.game_time))
+        body = perception["body"]
+        movement = self.movement
 
-                info = await self.receive(LONG_RECEIVE_WAIT)
-                if info is None:
-                    return
-                info = json.loads(info.body)
+        changes = []
+        for attr, belief in (
+            ("position", Belief.POSITION),
+            ("velocity", Belief.VELOCITY),
+            ("heading", Belief.HEADING),
+        ):
+            value = _vector(body[attr])
+            if initial or getattr(movement, attr) != value:
+                setattr(movement, attr, value)
+                changes.append((belief, _tuple(value)))
+        destination = body.get("destination")
+        movement.destination = _vector(destination) if destination else Vector3D(movement.position)
+        self.destinations = deque(tuple(c) for c in body.get("path", []))
 
-                packs = info[Action.PACKS] if info[Action.PACKS] is not None else []
-                for pack in packs:
-                    pack = json.loads(pack)
-                    quantity = pack[Action.QTY]
-                    type_ = pack[Action.TYPE]
-                    self.agent.pack_taken(pack_type=type_, quantity=quantity)
+        health, ammo = int(body["health"]), int(body["ammo"])
+        if initial or health != self._health:
+            self._health = health
+            changes.append((Belief.HEALTH, health))
+        if initial or ammo != self._ammo:
+            self._ammo = ammo
+            changes.append((Belief.AMMO, ammo))
+        self._power = int(body.get("power", self._power))
+        self._carrying = bool(body.get("carrying", False))
 
-                self.agent.fov_objects = []
-                fovs = info[Action.FOV] if info[Action.FOV] is not None else []
-                if len(fovs) <= 0:
-                    self.agent.aimed_agent = None
-                else:
-                    for idx, obj in enumerate(fovs):
-                        s = Sight()
-                        s.sight_id = idx
-                        s.team = int(obj[Belief.TEAM])
-                        s.type = int(obj[Action.TYPE])
-                        s.angle = float(obj[Action.ANGLE])
-                        s.distance = float(obj[Action.DISTANCE])
-                        s.health = int(obj[Belief.HEALTH])
-                        s.position.x = float(obj[Action.X])
-                        s.position.y = float(obj[Action.Y])
-                        s.position.z = float(obj[Action.Z])
-                        self.agent.fov_objects.append(s)
-                        if s.team == TEAM_NONE:
-                            self.agent.bdi.set_belief(
-                                Belief.PACKS_IN_FOV,
-                                idx,
-                                int(obj[Action.TYPE]),
-                                float(obj[Action.ANGLE]),
-                                float(obj[Action.DISTANCE]),
-                                int(obj[Belief.HEALTH]),
-                                tuple((float(obj[Action.X]), float(obj[Action.Y]), float(obj[Action.Z]))),
-                            )
-                        elif s.team == self.agent.team:
-                            self.agent.bdi.set_belief(
-                                Belief.FRIENDS_IN_FOV,
-                                idx,
-                                int(obj[Action.TYPE]),
-                                float(obj[Action.ANGLE]),
-                                float(obj[Action.DISTANCE]),
-                                int(obj[Belief.HEALTH]),
-                                tuple((float(obj[Action.X]), float(obj[Action.Y]), float(obj[Action.Z]))),
-                            )
-                        else:
-                            self.agent.bdi.set_belief(
-                                Belief.ENEMIES_IN_FOV,
-                                idx,
-                                int(obj[Action.TYPE]),
-                                float(obj[Action.ANGLE]),
-                                float(obj[Action.DISTANCE]),
-                                int(obj[Belief.HEALTH]),
-                                tuple((float(obj[Action.X]), float(obj[Action.Y]), float(obj[Action.Z]))),
-                            )
+        if self.bdi is not None:
+            for belief, value in changes:
+                update_belief(self.bdi, belief, value)
 
-            except ZeroDivisionError:
-                pass
+        died = False
+        for event in perception["events"]:
+            died = self.apply_event(event) or died
+        self.apply_field_of_view(perception["fov"])
+        return died
 
-    # Behaviour to increment inner variables (Power, Stamina and Health Bars)
-    class RestoreBehaviour(PeriodicBehaviour):
-        async def run(self):
-            if self.agent.stamina < MAX_STAMINA:
-                self.agent.stamina = self.agent.stamina + 1
-
-            if self.agent.power < MAX_POWER:
-                self.agent.power = self.agent.power + 1
-
-            if self.agent.eclass == CLASS_MEDIC and self.agent.health > MIN_HEALTH:
-                if self.agent.health < MAX_HEALTH:
-                    self.agent.health = self.agent.health + 1
-
-    def generate_spawn_position(self):
-        base = self.map.allied_base if self.team == TEAM_ALLIED else self.map.axis_base
-        cells = [
-            (x, z)
-            for x in range(int(base.init.x), int(base.end.x))
-            for z in range(int(base.init.z), int(base.end.z))
-            # Cells next to a wall are obstacles for the path finder: avoid them.
-            if self.map.can_walk(x, z) and self.map.cost_terrain[x, z, 1]
-        ]
-        if cells:
-            x, z = random.choice(cells)
-        else:
-            logger.warning("Base of team {} has no free cell to spawn".format(self.team))
-            x = int((random.random() * (base.end.x - base.init.x)) + base.init.x)
-            z = int((random.random() * (base.end.z - base.init.z)) + base.init.z)
-
-        logger.info("Spawn position for agent {} is ({}, {})".format(self.name, x, z))
-
-        self.movement.position.x = x
-        self.movement.position.y = 0
-        self.movement.position.z = z
-
-    def move(self, dt):
-        new_position = Vector3D(self.movement.calculate_position(dt))
-        if not self.check_static_position(new_position.x, new_position.z):
+    def apply_event(self, event):
+        """React to one event of a perception. Returns True if it is the troop's death."""
+        kind = event.get("kind")
+        if kind == "hit":
             logger.info(
-                self.name
-                + ": Can't walk to {} with velocity {}. I stay at {}".format(
-                    new_position, self.movement.velocity, self.movement.position
+                "Agent {} has been hit by a shot! Loses {} health points ({}).".format(
+                    self.name, event.get("damage"), self._health
                 )
             )
-            return MV_CANNOT_GET_POSITION
-        else:
-            if self.movement.position != new_position:
-                self.movement.position = Vector3D(new_position)
-                self.bdi.set_belief(
-                    Belief.POSITION,
-                    tuple(
-                        (
-                            self.movement.position.x,
-                            self.movement.position.y,
-                            self.movement.position.z,
-                        )
-                    ),
+            self.perform_injury_action()
+            return False
+        if kind == "died":
+            return True
+        if self.bdi is None:
+            return False
+        bdi = self.bdi
+        if kind == "destination":
+            update_belief(bdi, Belief.DESTINATION, tuple(event["position"]))
+        elif kind == "target_reached":
+            update_belief(bdi, Belief.TARGET_REACHED, tuple(event["position"]))
+        elif kind == "pack_taken":
+            service = Service.MEDIC if event.get("type") == PACK_MEDICPACK else Service.AMMO
+            update_belief(bdi, Belief.PACK_TAKEN, service, int(event.get("qty", 0)))
+        elif kind == "belief":
+            add_belief(bdi, str(event["name"]), *_belief_args(event.get("args", [])))
+        elif kind == "belief_removed":
+            bdi.remove_belief(str(event["name"]), *_belief_args(event.get("args", [])))
+        return False
+
+    def apply_field_of_view(self, fovs):
+        """Turn the field of view into ``fov_objects`` and the ``*_in_fov`` beliefs."""
+        self.fov_objects = []
+        seen = {Belief.ENEMIES_IN_FOV: [], Belief.PACKS_IN_FOV: [], Belief.FRIENDS_IN_FOV: []}
+        for idx, entry in enumerate(fovs or []):
+            obj = sight(entry)
+            s = Sight()
+            s.sight_id = int(obj.get("id", idx))
+            s.team = int(obj["team"])
+            s.type = int(obj["type"])
+            s.angle = float(obj["angle"])
+            s.distance = float(obj["distance"])
+            s.health = int(obj["health"])
+            s.position.x = float(obj["x"])
+            s.position.y = float(obj["y"])
+            s.position.z = float(obj["z"])
+            self.fov_objects.append(s)
+            # Packs are packs, whoever dropped them (0.6 classified the pack of a team as a
+            # friend or an enemy, so the default soldier shot at enemy packs).
+            if s.type >= PACK_NONE:
+                belief = Belief.PACKS_IN_FOV
+            elif s.team == self.team:
+                belief = Belief.FRIENDS_IN_FOV
+            else:
+                belief = Belief.ENEMIES_IN_FOV
+            position = (s.position.x, s.position.y, s.position.z)
+            seen[belief].append((s.sight_id, s.type, s.angle, s.distance, s.health, position))
+        if not self.fov_objects:
+            self.aimed_agent = None
+        if self.bdi is not None:
+            # One belief per visible object. An object that comes into view is added (its
+            # + plans run), one that leaves is removed (its - plans run), and one whose
+            # angle, distance, health or position changes is updated (removed and added
+            # again). One that stays as it was generates no event.
+            for belief, values in seen.items():
+                self.bdi.set_beliefs(belief, values)
+
+    # ------------------------------------------------------------------ messages
+
+    def from_manager(self, msg):
+        """Whether ``msg`` was sent by the manager (other senders are logged and ignored)."""
+        if msg is None:
+            return False
+        if sent_by(msg, self.manager):
+            return True
+        logger.warning(
+            "{} ignores a {} message from {}".format(
+                self.name, msg.get_metadata(str(Performative.PERFORMATIVE)), msg.sender
+            )
+        )
+        return False
+
+    def request_service(self, service, belief, count_attr=None):
+        """Ask the service agent which troops of our team offer ``service``.
+
+        The answer (a list of JIDs) becomes the belief ``belief`` (empty if the service agent
+        does not answer within ``REPLY_TIMEOUT``) and, if given, its length is stored in the
+        attribute ``count_attr``. Each request has its own thread, so two requests running
+        at the same time never take each other's answer.
+        """
+        self.service_requests += 1
+        thread = "{}#svc{}".format(self.jid.local, self.service_requests)
+
+        class ServiceRequestBehaviour(OneShotBehaviour):
+            async def run(self):
+                agent = self.agent
+                if not agent.is_alive():
+                    return
+                msg = Message(to=agent.service_jid, thread=thread)
+                msg.set_metadata(str(Performative.PERFORMATIVE), str(Performative.GET))
+                msg.body = json.dumps({Belief.NAME: service, Belief.TEAM: agent.team})
+                await self.send(msg)
+                names = []
+                reply = await self.receive(timeout=REPLY_TIMEOUT)
+                if reply is None:
+                    logger.warning("{}: no answer for the {} service".format(agent.name, service))
+                elif sent_by(reply, agent.service_jid):
+                    names = [str(name) for name in parse_body(reply, kind=list) or []]
+                logger.info(
+                    "{} got {} troops that offer {} service: {}".format(
+                        agent.name, len(names), service, names
+                    )
                 )
-            x, z = self.destinations[0]
-            self.compare_orientation(x, z)
-            return MV_OK
+                if count_attr is not None:
+                    setattr(agent, count_attr, len(names))
+                update_belief(agent.bdi, belief, tuple(names))
 
-    def compare_orientation(self, x, z):
-        last_velocity = Vector3D(self.movement.velocity)
-        last_heading = Vector3D(self.movement.heading)
-        self.movement.calculate_new_orientation(Vector3D(x=x, y=0, z=z))
-        if last_velocity != self.movement.velocity:
-            self.bdi.set_belief(
-                Belief.VELOCITY,
-                tuple(
-                    (
-                        self.movement.velocity.x,
-                        self.movement.velocity.y,
-                        self.movement.velocity.z,
-                    )
-                ),
-            )
-        if last_heading != self.movement.heading:
-            self.bdi.set_belief(
-                Belief.HEADING,
-                tuple(
-                    (
-                        self.movement.heading.x,
-                        self.movement.heading.y,
-                        self.movement.heading.z,
-                    )
-                ),
-            )
+        self.add_behaviour(ServiceRequestBehaviour(), Template(thread=thread))
 
-    def pack_taken(self, pack_type, quantity):
-        if pack_type == PACK_MEDICPACK:
-            self.bdi.set_belief(Belief.PACK_TAKEN, Service.MEDIC, quantity)
-            self.increase_health(quantity)
-        elif pack_type == PACK_AMMOPACK:
-            self.bdi.set_belief(Belief.PACK_TAKEN, Service.AMMO, quantity)
-            self.increase_ammo(quantity)
-        elif pack_type == PACK_OBJPACK and self.team == TEAM_ALLIED:
-            self.is_objective_carried = True
-            self.bdi.set_belief(Belief.FLAG_TAKEN)
-
-    def get_health(self):
-        """
-        Get the current health of the agent.
-
-        :returns current value for health
-        :rtype int
-        """
-        return self.health
-
-    def increase_health(self, quantity):
-        """
-        Increments the current health of the agent.
-
-        :param quantity: positive quantity to increment
-        """
-        self.health += quantity
-        if self.health > MAX_HEALTH:
-            self.health = MAX_HEALTH
-        self.bdi.set_belief(Belief.HEALTH, self.health)
-
-    def decrease_health(self, quantity):
-        """
-        Decrements the current health of the agent.
-
-        :param quantity: negative quantity to decrement
-        """
-        self.health -= quantity
-        if self.health < MIN_HEALTH:
-            self.health = MIN_HEALTH
-        self.bdi.set_belief(Belief.HEALTH, self.health)
-
-    def get_ammo(self):
-        """
-        Get the current ammunition of the agent.
-
-        :returns: current value for ammo
-        """
-        return self.ammo
-
-    def increase_ammo(self, quantity):
-        """
-        Increments the current ammunition of the agent.
-
-        :param quantity: positive quantity to increment
-        """
-        self.ammo += quantity
-        if self.ammo > MAX_AMMO:
-            self.ammo = MAX_AMMO
-        self.bdi.set_belief(Belief.AMMO, self.ammo)
-
-    def decrease_ammo(self, quantity):
-        """
-        Decrements the current ammunition of the agent.
-
-        :param quantity: negative quantity to decrement
-        """
-        self.ammo -= quantity
-        if self.ammo < MIN_AMMO:
-            self.ammo = MIN_AMMO
-        self.bdi.set_belief(Belief.AMMO, self.ammo)
-
-    def get_stamina(self):
-        """
-        Get the current stamina of the agent.
-
-        :returns: current value for stamina bar
-        """
-        return self.stamina
-
-    def use_stamina(self):
-        """
-        Use stamina from the stamina bar if possible (there is at least 5 units).
-        """
-        self.stamina -= STAMINA_UNIT
-        if self.stamina <= MIN_STAMINA:
-            self.stamina = MIN_STAMINA
-
-    def get_power(self):
-        """
-        Get the current power of the agent.
-
-        :returns: current value for power bar
-        """
-        return self.power
-
-    def use_power(self):
-        """
-        Use power from the power bar if possible (there is at least 25 units).
-
-        Power bar is reduced in 25 units.
-        """
-        self.power -= POWER_UNIT
-        if self.power <= MIN_POWER:
-            self.power = MIN_POWER
+    # ------------------------------------------------------------------ helpers
 
     def add_service_type(self, service_list):
-        """
-        Adds a type of service to the service type list.
-
-        This method registers all types of services to offer in a list, excluding repeated services.
-
-        :param service_list
-        """
-
+        """Add a type of service to offer (repeated services are ignored)."""
         if not self.service_types:
             self.service_types = []
-
         if service_list.lower() not in self.service_types:
             self.service_types.append(service_list.lower())
 
     def check_static_position(self, x=None, z=None):
-        """
-        Checks a position on the static map.
-
-        This method checks if a position on the static map is valid to walk on, and returns the result.
-
-        :param x:
-        :param z:
-        :returns True (agent can walk on) | False (agent cannot walk on)
-        :rtype bool
-        """
+        """Whether (x, z) (default: the troop's position) is walkable on the map."""
         if x is None:
             x = self.movement.position.x
         if z is None:
             z = self.movement.position.z
-
-        x = int(x)
-        z = int(z)
-        return self.map.can_walk(x, z)
-
-    def perform_aim_action(self):
-        """
-        Action to do when agent has an enemy at sight.
-
-        This method is called when agent has looked and has found an enemy,
-        calculating (in agreement to the enemy position) the new direction where is aiming.
-        """
-
-        if self.aimed_agent is None:
-            return
-
-        if self.team == self.aimed_agent.get_team():
-            logger.warning("Same team in PerformAimAction!")
-
-        self.movement.destination.x = self.aimed_agent.position.x
-        self.movement.destination.y = self.aimed_agent.position.y
-        self.movement.destination.z = self.aimed_agent.position.z
-        self.movement.calculate_new_orientation(self.movement.destination)
+        return self.map.can_walk(int(x), int(z))
 
     def have_agent_to_shot(self):
-        """
-        To know if an enemy is aimed.
-
-        This method is called just before agent can shoot.
-        If an enemy is aimed, a value of <tt> TRUE</tt> is returned. Otherwise, the return value is <tt> FALSE</tt>.
-        The result is used to decide if agent must shoot.
-
-        :returns True(aimed enemy) | False (no aimed enemy)
-        :rtype bool
-        """
+        """Whether an enemy is aimed (``aimed_agent``)."""
         return self.aimed_agent is not None
-
-    # End of non-overloadable Methods
 
     # Methods to overload
 
     def generate_escape_position(self):
-        """
-        Calculates a new destiny position to escape.
-        This method is called before the agent creates a task for escaping. It generates a valid random point in a radius of 50 units.
-        Once position is calculated, agent updates its destiny to the new position, and automatically calculates the new direction.
-
-        It's very useful to overload this method. </em>
-        """
-
-        for _ in range(100):
-            destination = self.movement.calculate_new_destination(
-                radius_x=ESCAPE_RADIUS, radius_y=ESCAPE_RADIUS
-            )
-            if self.check_static_position(destination.x, destination.z):
-                self.movement.destination = destination
-                self.movement.calculate_new_orientation(self.movement.destination)
-                return
-        logger.warning("{}: could not find an escape position".format(self.name))
-
-    def escape_barrier(self):
-        """
-        Escape a barrier. Sets the agent's velocity vector
-        highest component to zero, forcing it to move only
-        along the other component.
-        """
-        """
-        if abs(self.movement.velocity.x) == abs(self.movement.velocity.z):
-            self.movement.velocity.x += random.gauss(0, 0.1)
-            self.movement.velocity.z += random.gauss(0, 0.1)
-        elif abs(self.movement.velocity.x) > abs(self.movement.velocity.z):
-            self.movement.velocity.x = 0.0
-            self.movement.velocity.z = float(1 * sign(self.movement.velocity.z))
-        elif abs(self.movement.velocity.x) < abs(self.movement.velocity.z):
-            self.movement.velocity.z = 0.0
-            self.movement.velocity.x = float(1 * sign(self.movement.velocity.x))
-        """
-        gx, gz = random.gauss(0, 0.1), random.gauss(0, 0.1)
-        self.movement.velocity.x += gx
-        self.movement.velocity.z += gz
-        if random.randint(0, 1) == 0:
-            self.movement.velocity.x *= -1
-        else:
-            self.movement.velocity.z *= -1
-        logger.trace(
-            self.name
-            + ": New velocity is <{},{}>".format(
-                self.movement.velocity.x, self.movement.velocity.z
-            )
-        )
-
-    def perform_escape_action(self):
-        """
-        Action to do when the agent tries to escape.
-
-        This method is just called before this agent creates a TASK_RUN_AWAY task. By default, the only thing it
-        does is to reset its aimed enemy: aimed_agent = null. If it's overloaded, it's convenient to call
-        parent's method.
+        """Walk to a random walkable point at most ``ESCAPE_RADIUS`` away.
 
         It's very useful to overload this method.
         """
+        for _ in range(100):
+            destination = self.movement.calculate_new_destination(
+                radius_x=ESCAPE_RADIUS, radius_y=ESCAPE_RADIUS, rng=self.rng
+            )
+            if self.check_static_position(destination.x, destination.z):
+                self.goto(destination.x, destination.y, destination.z)
+                return destination
+        logger.warning("{}: could not find an escape position".format(self.name))
+        return None
+
+    def perform_escape_action(self):
+        """Called before escaping. By default it forgets the aimed enemy."""
         self.aimed_agent = None
 
     def perform_injury_action(self):
-        """
-        Action to do when an agent is being shot.
-
-        This method is called every time this agent receives a messager from agent Manager informing it is being shot.
-
-        It's very useful to overload this method.
-        """
-        pass
+        """Called every time the troop is hit by a shot. Useful to overload."""
 
     def get_agent_to_aim(self):
-        """
-        Calculates if there is an enemy at sight.
-
-        This method scans the list fov_objects (objects in the Field Of View of the agent) looking for an enemy.
-        If an enemy agent is found, a value of True is returned and variable aimed_agent is updated.
-        Note that there is no criterion (proximity, etc.) for the enemy found.
-        Otherwise, the return value is False.
+        """Aim the first enemy in the field of view (``aimed_agent``). True if any.
 
         It's very useful to overload this method.
-
-        :returns True: enemy found / False: enemy not found
         """
-
-        if not self.fov_objects:
-            self.aimed_agent = None
-            return False
-
         for tracked_object in self.fov_objects:
             if tracked_object.get_type() >= PACK_NONE:
                 continue
-
             if self.team == tracked_object.get_team():
                 continue
-
             self.aimed_agent = tracked_object
             return True
         self.aimed_agent = None
         return False
 
+    def perform_aim_action(self):
+        """Look at the aimed enemy (if any)."""
+        if self.aimed_agent is not None:
+            p = self.aimed_agent.position
+            self.look_at(p.x, p.y, p.z)
+
     def perform_look_action(self):
-        """
-        Action to do when the agent is looking at.
-
-        This method is called just after Look method has ended.
-
-        It's very useful to overload this method.
-        """
-        pass
-
-    # End of Methods to overload
+        """Called after each perception of the field of view. Useful to overload."""

@@ -88,14 +88,14 @@ This section describes first the predefined types of agents provided by pyGOMAS
 (both system agents and regular, playing agents). Then, it discusses the possibility
 of creating new types to better support the strategy designed by a player, if necessary.
 
-The pyGOMAS incorporates three types of system agents which globally support the game on
+The pyGOMAS incorporates two types of system agents which globally support the game on
 top of the functionality of the SPADE platform:
 
-* **Manager**. This is the system agent which controls the main aspects of the game, including the interactions between the playing agents and the environment (battlefield) and the interface with the render engine (viewer). As explained below, the manager can interact with different types of render engines, both 2D and 3D.
+* **Manager**. This is the system agent which controls the game: it is the **referee**. It keeps the state of the battlefield (where every troop is, its health and ammunition, the packs and the flag), moves the troops, decides what every shot hits, and tells each troop what it perceives. Troops only send it commands (go to a place, shoot, turn, drop packs...): they cannot change their own position, health or ammunition. The manager also feeds the render engines (viewers). As explained below, the manager can interact with different types of render engines, both 2D and 3D.
 
 * **Service**. The purpose of this system agent is to offer a yellow pages service to the playing agents. The yellow pages inform about the catalogue of services provided by each agent to its fellow agents in the team. There are some predefined registered services for each agent, and every agent may register new, ad-hoc services, specific to its strategy and role in the team. When an agent dies, the Service agent automatically removes all its services (predefined or otherwise) from the catalogue.
 
-* **Pack**. Packs are modeled as system agents which have a location in the environment, and they can interact with the playing agents. There are three types of pack (system) agents: medic packs, which add health to agents when picked up; ammo packs, which add ammunition to agents when picked up; and objective packs, which represent the goal of the game (in this case, the flag). During the game, medic and ammo packs can be dynamically created and dropped on the battlefield for agents to pick them up, and they can also be destroyed. However, there is only one flag which exists throughout the game, and it cannot be destroyed.
+Besides the agents, the battlefield has **packs**: objects which have a location in the environment, kept by the manager. There are three types of packs: medic packs, which add health to agents when picked up; ammo packs, which add ammunition to agents when picked up; and objective packs, which represent the goal of the game (in this case, the flag). During the game, medic and ammo packs can be dynamically created and dropped on the battlefield for agents to pick them up, and they can also be destroyed. However, there is only one flag which exists throughout the game, and it cannot be destroyed.
 
 Regarding the playing agents, pyGOMAS offers three basic “troop” agent types to both teams, each of
 which with a particular role within the team. In terms of code, the following three agent classes
@@ -146,8 +146,8 @@ stored as a log file. In this “blind” mode, only the result (the winning tea
 of the match. Conversely, a render engine can be executed stand-alone to “replay” a previously
 played game, simply by being provided with the corresponding log file of the match.
 
-As explained in the previous section, inside the SPADE subsystem there are four classes of SPADE
-agents: Pack, Manager, Service and BDITroop, with this latter specialized in the three initial types
+As explained in the previous section, inside the SPADE subsystem there are three classes of SPADE
+agents: Manager, Service and BDITroop, with this latter specialized in the three initial types
 of troop agents available for each team (Soldier, Medic and FieldOps). Regarding the render engine
 subsystem, there are currently three different render engines available in pyGOMAS. From the simplest
 to the most sophisticated, the first one would be the text engine, which displays the battlefield and
@@ -461,6 +461,30 @@ Where:
 
     * ``<n_agents>`` is the number of agents playing in the match.
 
+    Other useful options:
+
+    * ``--render-host <address>``: where renders can connect. By default only renders on the
+      same computer (``127.0.0.1``); use ``--render-host 0.0.0.0`` to watch the match from other
+      computers (e.g. the Unity render).
+    * ``--xmpp-port <port>``: port of the XMPP server (5222 by default). With
+      ``--embedded-xmpp-server`` it moves the embedded server too, so several matches can run on
+      one computer. Give the same ``--xmpp-port`` (or ``"xmpp_port"`` in the JSON file) to
+      ``pygomas run``.
+    * ``--web-port <port>`` / ``--web-host <address>``: the web viewer (see below). It listens on
+      ``http://127.0.0.1:8002/`` by default; ``--web-host 0.0.0.0`` shows the match to other
+      computers (a classroom projector, for example). ``--no-web`` turns it off.
+    * ``--replay <file>``: record the match in a replay file, to watch it again later with
+      ``pygomas replay <file>``.
+    * ``--seed <number>``: seed of the random numbers of the game (spawn points, missed shots,
+      where packs fall). Give the same seed to ``pygomas run --seed`` (or ``"seed"`` in the
+      game file) and each troop gets its own repeatable random numbers too (``.shuffle``,
+      ``.create_control_points``, escapes). Matches with the same seed are much more alike,
+      but not identical: the troops still run at their own pace.
+    * ``--rules <file.json>``: change rules of the game, e.g.
+      ``{"speed": 2.5, "view_radius": 60, "damage": {"1": 3}}``. The names are those of
+      ``pygomas.game.Rules``; the match time is still ``-t``.
+    * ``--results <file.json>``: write the winner and the statistics of each team as JSON.
+
 2. Run the **troop agents**. This is performed by running:
 
 ::
@@ -471,9 +495,60 @@ Where:
 
 * ``<myagents.json>`` is the name of the JSON file containing the description of the playing (troop) agents. Remember that the files that include the ASL code for the agents are specified inside the JSON file (or, otherwise, they are assumed to be, by default, ``bdisoldier.asl``, ``bdimedic.asl``, and ``bdifieldop.asl``).
 
-3. Run the **render engine**. As explained above, there are three alternative render engines you can use to view the match:
+The ASL programs are checked before any troop connects: a missing file or a syntax error stops
+``pygomas run`` with the file and the line of each problem.
 
-    a) Launch the pyGOMAS render:
+``pygomas run`` waits for the XMPP server (the manager, with ``--embedded-xmpp-server``)
+up to 60 seconds, so it does not matter which one you start first; change it with
+``--wait <seconds>``.
+
+Big games (more than ~100 troops): ``pygomas run --processes N`` splits the troops among N
+processes (one CPU each), and fewer perceptions per second (``--rules`` with
+``{"perception_every": 4}``: 5 per second instead of 10) halve the work of the manager and
+of its XMPP server.
+
+3. Watch the match. The simplest way is the **web viewer**: open ``http://127.0.0.1:8002/`` in a
+   browser while the manager runs (nothing else to install or launch). It shows the map, the
+   troops with their health and ammunition, the shots, the view cones (optional) and a list of
+   what happens (kills, the flag...). Any number of browsers can watch the same match.
+
+   **The mind of a troop.** Click a troop (on the map or in the list) to see, next to the
+   battlefield, what it thinks: its beliefs (and where each one comes from: a perception,
+   its own program or another agent), its current intentions with the ASL line they run,
+   its plans, and a log of its reasoning (the plans it chooses and why, the goals, the
+   actions with their ASL line, the beliefs its program adds or removes, and its
+   ``.print``). The troop records its reasoning only while somebody looks at it, so the
+   game does not slow down. This works in live matches only (a replay records the
+   battlefield, not the minds). Press Esc or ← to go back to the teams.
+
+   **Zoom.** The mouse wheel zooms in and out around the pointer; drag to move around and
+   double click (or ``0``) to see the whole map again. The buttons at the bottom right do
+   the same, and ◎ (or ``F``) follows the selected troop. Zooming spreads the positions out,
+   not the symbols: troops, packs and names keep their size on the screen, so a crowd comes
+   apart when zoomed in.
+
+   **Troop speed.** In a live match, the *Troop speed* buttons (½× to 5×) make every troop
+   walk that many times faster or slower. Only the walking speed changes: the clock of the
+   game, shots, healing and the length of the match do not. The change is in the replay and
+   in the event feed. Anybody who can open the viewer can change it.
+
+   **Routes.** The selected troop also shows, on the map, the route it is walking: the
+   path the world found for its last ``.goto`` (the turning points of the JPS path), from
+   where it is to its goal, and the panel says how far it still has to go. The *All routes*
+   switch shows the routes of every troop. Routes are also recorded in replays.
+
+   To watch a recorded match (``pygomas manager --replay match.replay.gz``):
+
+   ::
+
+       (pygomas)$ pygomas replay match.replay.gz [--web-port <port>]
+
+   and open the address it prints. A replay can be paused, played faster or slower and moved
+   to any moment of the match.
+
+   The other **render engines** connect to the manager through TCP (port 8001):
+
+    a) Launch the pyGOMAS (pygame) render:
         ::
 
             (pygomas)$ pygomas render [--ip <IP_address>] [--port <port_number>] [--maps <path>] [--log <logfile>]
@@ -495,6 +570,41 @@ Where:
     “Play”. Once the battlefield is loaded, you need to specify the IP address and port where
     the Manager agent is listening. If using a local XMPP server, the default configuration is
     correct: 127.0.0.1, port 8001. This option is limited to using the default maps provided with the pyGOMAS distribution.
+
+
+Tournaments
+-----------
+``pygomas tournament`` plays every team against every other team, on every map, and on both
+sides (the attackers and the defenders of the flag). It needs no XMPP server: every match runs
+its own embedded one. Write a tournament file:
+
+::
+
+    {
+      "teams": {
+        "red":  [{"rank": "BDISoldier", "amount": 4, "asl": "red/soldier.asl"},
+                 {"rank": "BDIMedic", "asl": "red/medic.asl"}],
+        "blue": "blue/team.json"
+      },
+      "maps": ["map_01", "map_04"],
+      "match_time": 180,
+      "seed": 1,
+      "rounds": 1,
+      "output": "tournament"
+    }
+
+A team is a list of troops like one side of a game file (or the path of a JSON file with that
+list); paths are relative to the file that names them. Then:
+
+::
+
+    (pygomas)$ pygomas tournament -c tournament.json [--jobs 4] [--dry-run]
+
+A win gives 3 points, a draw 1 and a loss 0; ties are broken by wins and then by enemies
+killed. The ranking is printed at the end and written to ``tournament/ranking.json``; each
+match leaves its logs, statistics, results and replay in its own folder, so any match can be
+watched again with ``pygomas replay tournament/<match>/match.replay.gz``. ``--jobs`` plays
+several matches at the same time (as many as free CPU cores is a good choice).
 
 
 Developing the Strategy of a Team
@@ -542,19 +652,44 @@ The following is an excerpt of the default ASL code of a **soldier** (in the All
         .goto(B);
         -exploring.
 
-    +enemies_in_fov(ID,Type,Angle,Distance,Health,Position)
+    +enemies_in_fov(ID,Type,Angle,Distance,Health,Position): not attacking
       <-
-          .shoot(3,Position).
+          !engage.
 
-In this ASL code, there are three plans for the soldier. The first one instructs the soldier
+    +!engage: attacking.
+
+    +!engage
+      <-
+          +attacking;
+          !attack.
+
+    +!attack: enemies_in_fov(ID,Type,Angle,Distance,Health,Position)
+      <-
+          .shoot(3,Position);
+          .wait(200);
+          !attack.
+
+    +!attack
+      <-
+          -attacking.
+
+In this ASL code, there are three behaviours for the soldier. The first one instructs the soldier
 to go to the flag’s location. The second one would be triggered when the soldier has taken
 the flag (flag_taken), and in this case, the instructions are to return to the base’s position.
 
-The third one is triggered by the predefined belief enemies_in_fov, which is inserted periodically
-by the Manager agent to the agent’s memory. This belief tells the agent about the position of any
-enemy which is in the agent’s vision cone, identified by the “ID” parameter. This belief will be
-instantiated once for each enemy in the vision cone. The corresponding action in this case is to
-shoot 3 times in the direction of the enemy, by means of the predefined action “.shoot”.
+The third one is the attack. It starts with the predefined belief enemies_in_fov, which the troop
+gets from its perceptions: there is one for each enemy in the vision cone, identified by the “ID”
+parameter. ``+enemies_in_fov`` is an event: it happens when an enemy comes into view or one of its
+values changes, not while it stays still in view. So the plan does not shoot: it starts the goal
+``!attack``, which shoots 3 times at an enemy in view (the predefined action “.shoot”), waits and
+calls itself while there is an enemy in view, and stops when there is none:
+
+- ``not attacking`` discards the events that arrive while attacking, at no cost.
+- ``!engage`` checks again: several enemies can come into view in the same perception, and a
+  single attack must start.
+
+This is the usual way, in AgentSpeak, to do something while a belief holds: an event starts a goal
+that checks the belief in its context.
 These plans and actions are further explained below.
 The default behaviors for medic and fieldop troop agents are similar to the one defined for soldiers,
 but they also include some private actions such as “.cure” to produce medic packs or “.reload” to produce
@@ -580,6 +715,8 @@ The list of the main available beliefs available for troop agents is:
 * **friends_in_fov(ID, TYPE, ANGLE, DIST, HEALTH, [X,Y,Z])**: This belief tells the agent that a fellow teammate is visible in its view cone. The set of values is equivalent to the previous belief.
 * **packs_in_fov(ID, TYPE, ANGLE, DIST, HEALTH, [X,Y,Z])**: This belief tells the agent that a pack is visible in its view cone. In this case, the TYPE corresponds to 1001 (MEDICPACK), 1002 (AMMOPACK), 1003 (FLAG).
 
+There is one ``enemies_in_fov``, ``friends_in_fov`` or ``packs_in_fov`` belief for each object in the view cone, at the same time. ID identifies the object for the whole match (the same troop or pack always has the same ID). A belief is added when the object comes into view (its ``+`` plans run once), removed when it leaves the view (its ``-`` plans run), and updated when one of its values changes (angle, distance, health or position: the old belief is removed and the new one added, so the ``+`` plans run again). An object that stays in view without changing generates no event. A troop that cannot keep up (hundreds of troops in a process) skips old perceptions and handles the newest one (with the events of all).
+
 
 
 Actions on the Environment
@@ -599,13 +736,15 @@ Some of the main actions related to the environment are the following:
 * **.reload**: Create a ammo pack (this is reserved for fieldop troops).
 
 Actions `.cure` and `.reload` generate a different number of packets depending on an internal
-value of the agent (called stamina). This stamina value is consumed each time the agent runs
-these actions, and it is replenished periodically (after a given time). This limits the number
-of packets which agents can generate and prevents agents from continuously generating packets.
+value of the agent (called power): every pack costs 25 points of power, and power grows back one
+point per second (up to 100). This limits the number of packets which agents can generate and
+prevents agents from continuously generating packets.
 
-All these actions internally produce communication with the Manager agent in pyGOMAS, which
-executes the corresponding actions to the simulated environment and then displays them in the
-render engine.
+All these actions are **commands** sent to the Manager agent, which decides what happens in the
+battlefield (following the rules of the game) and then displays it in the render engine. A troop
+learns the result in its next perception: for instance, ``.goto`` returns at once, the troop starts
+walking with the next tick of the game, and ``target_reached`` is added when it arrives. The manager
+also limits what troops can do: speed, shots per command (5) and per second (10), ammunition, power.
 
 For example, the following plan tells a soldier to go and get a pack when it becomes visible
 (if the pack is not the flag):
@@ -936,9 +1075,9 @@ Below there is another example featuring an action that makes a fieldops agent m
                 while (self.map.can_walk(randX, randZ) == False):
                     randX = random.randrange(self.map.get_size_x() - 10)
                     randZ = random.randrange(self.map.get_size_z() - 10)
-                self.movement.destination.x = randX
-                self.movement.destination.z = randZ
-                self.bdi.set_belief(DESTINATION, tuple((randX, 0, randZ),))
+                # the manager finds the path and moves the troop;
+                # destination(...) and target_reached(...) come in the perceptions
+                self.goto(randX, 0, randZ)
                 yield
 
 
@@ -1054,6 +1193,13 @@ Attributes of AbstractAgent
 Attributes of BDITroop
 ~~~~~~~~~~~~~~~~~~~~~~
 
+The state of the troop's body (``health``, ``ammo``, ``power``, ``movement``, ``destinations``,
+``fov_objects``, ``is_objective_carried``) is a **read-only copy** of what the manager says, updated
+with every perception. Assigning ``self.health`` or ``self.ammo`` raises an error, and changing
+``self.movement`` has no effect on the game. To act, call the methods that send commands to the
+manager: ``self.goto(x, y, z)``, ``self.stop_moving()``, ``self.look_at(x, y, z)``,
+``self.turn(angle)``, ``self.shoot(shots, x, y, z)`` and ``self.drop_packs()``.
+
 * ``manager``: jid of the Manager Agent.
 * ``service``: jid of the Service Agent.
 * ``is_objective_carried``: (true/false) indicates whether the flag is carried or not.
@@ -1071,8 +1217,7 @@ Attributes of BDITroop
     * ``map.axis_base.get_init_x()``, ``map.axis_base.get_init_y()``, ``map.axis_base.get_init_z()``.
     * ``map.axis_base.get_end_x()``, ``map.axis_base.get_end_y()``, ``map.axis_base.get_end_z()``.
 
-    * ``velocity_value``: current speed of the agent.
-    * ``destinations``: ordered list of the next destinations of the agent.
+    * ``destinations``: the cells of the path the agent is walking (decided by the manager).
 
 * Movement:
     * ``movement.velocity.x``, ``movement.velocity.y``, ``movement.velocity.z``.

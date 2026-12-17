@@ -34,18 +34,37 @@ class Msg(IntEnum):
     CONTENT_CARRYINGFLAG = 1011
 
 
+# Renders only send small control messages: a bigger length prefix closes the connection
+# (it used to be read whole, up to 4 GiB).
+MAX_CLIENT_MESSAGE: int = 64 * 1024
+# Bytes waiting to be sent to a render (it reads slower than the game runs): above this,
+# the agent list frames for that render are dropped until it catches up.
+MAX_PENDING_BYTES: int = 4 * 1024 * 1024
+DEFAULT_HOST = "127.0.0.1"
+
+
 class Server(object):
-    def __init__(self, map_name, port=8001):
+    def __init__(self, map_name, port=8001, host=DEFAULT_HOST):
+        """Render server.
+
+        Args:
+            map_name: name of the map, sent to every render.
+            port: TCP port.
+            host: address to listen on. Only this machine by default; ``0.0.0.0`` (or
+                ``""``) accepts renders from other machines.
+        """
         self.clients = {}
         self.map_name = map_name
         self.port = port
+        self.host = host
         self.server = None
+        self.dropped_frames = 0
 
     def get_connections(self):
         return self.clients.keys()
 
     async def start(self):
-        self.server = await asyncio.start_server(self.accept_client, "", self.port)
+        self.server = await asyncio.start_server(self.accept_client, self.host or None, self.port)
         logger.info("Render Server started: {}".format(self.server))
 
     async def stop(self):
@@ -111,20 +130,24 @@ class Server(object):
                 return
             size_of_msg = struct.unpack(">I", size_of_msg)[0]
             logger.debug("Got size " + str(size_of_msg))
-
-            data = bytes()
-            while len(data) < size_of_msg:
-                packet = await reader.read(size_of_msg - len(data))
-                if not packet:
-                    break
-                data += packet
-
-            if len(data) == 0:
-                logger.info("Received no data")
-                # exit loop and disconnect
+            if size_of_msg == 0 or size_of_msg > MAX_CLIENT_MESSAGE:
+                logger.warning("Render sent a message of {} bytes: disconnected".format(size_of_msg))
                 return
 
-            data = msgpack.unpackb(data, raw=False, strict_map_key=False)
+            try:
+                data = await reader.readexactly(size_of_msg)
+            except (asyncio.IncompleteReadError, ConnectionError):
+                logger.info("Render closed the connection")
+                return
+
+            try:
+                data = msgpack.unpackb(data, raw=False, strict_map_key=False)
+            except Exception as e:
+                logger.warning("Render sent data that is not msgpack ({}): disconnected".format(e))
+                return
+            if not isinstance(data, dict) or Msg.TYPE not in data or Msg.BODY not in data:
+                logger.warning("Render sent an unexpected message: disconnected")
+                return
 
             logger.info("Client says:" + str(data))
             if data[Msg.TYPE] == TCP.COM:
@@ -160,6 +183,20 @@ class Server(object):
                 break
         if writer is None:
             logger.info("Connection for {task} not found".format(task=task))
+            return
+
+        transport = getattr(writer, "transport", None)
+        if (
+            msg_type == TCP.AGL
+            and transport is not None
+            and transport.get_write_buffer_size() > MAX_PENDING_BYTES
+        ):
+            # A slow render: skip this frame instead of buffering it without limit.
+            self.dropped_frames += 1
+            if self.dropped_frames % 100 == 1:
+                logger.warning(
+                    "A render is too slow: {} frames dropped".format(self.dropped_frames)
+                )
             return
 
         msg_to_send = msgpack.packb(

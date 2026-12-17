@@ -61,6 +61,28 @@
   +exploring;
   .turn(0.375).
 
-+enemies_in_fov(ID,Type,Angle,Distance,Health,Position)
-  <- 
-  .shoot(3,Position).
+// An enemy in sight starts the attack, which goes on while there is any enemy in sight:
+// +enemies_in_fov is an event (an enemy came into view or changed), not a state.
++enemies_in_fov(ID,Type,Angle,Distance,Health,Position): not attacking
+  <-
+  !engage.
+
+// While attacking, the context above discards the events at no cost. Several enemies can
+// come into view in the same cycle, before any of them adds attacking: the goal checks it
+// again, so a single attack starts.
++!engage: attacking.
+
++!engage
+  <-
+  +attacking;
+  !attack.
+
++!attack: enemies_in_fov(ID,Type,Angle,Distance,Health,Position)
+  <-
+  .shoot(3,Position);
+  .wait(200);
+  !attack.
+
++!attack
+  <-
+  -attacking.

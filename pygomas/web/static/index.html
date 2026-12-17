@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>pyGOMAS</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><circle cx='16' cy='16' r='11' fill='none' stroke='%23f2b84b' stroke-width='3'/><path d='M16 2v8M16 22v8M2 16h8M22 16h8' stroke='%23f2b84b' stroke-width='3'/></svg>">
+<link rel="stylesheet" href="/static/viewer.css">
+</head>
+<body>
+<header>
+  <div class="brand">
+    <svg viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16" r="10" fill="none" stroke="currentColor" stroke-width="2.5"/><path d="M16 2v9M16 21v9M2 16h9M21 16h9" stroke="currentColor" stroke-width="2.5"/></svg>
+    <span>py<b>GOMAS</b></span>
+  </div>
+  <div class="match">
+    <span id="map-name">—</span>
+    <span id="mode-name" class="chip">—</span>
+  </div>
+
+  <div class="score">
+    <div class="side allied">
+      <span class="label">Allied</span>
+      <span class="pips" id="pips-100"></span>
+      <b id="alive-100">0</b>
+    </div>
+    <div class="flagstate" id="flag-state" title="The flag">⚑ —</div>
+    <div class="side axis">
+      <b id="alive-200">0</b>
+      <span class="pips" id="pips-200"></span>
+      <span class="label">Axis</span>
+    </div>
+  </div>
+
+  <div class="clock"><span id="clock">0:00</span><span class="of">/ <span id="match-time">0:00</span></span></div>
+  <div id="status" class="status connecting">connecting…</div>
+  <div class="progress"><i id="progress"></i></div>
+</header>
+
+<main>
+  <section class="board" id="board-wrap">
+    <canvas id="board" aria-label="Battlefield"></canvas>
+    <div id="zoom-controls" class="zoom-controls" aria-label="Zoom">
+      <button id="zoom-in" title="Zoom in (wheel, +)">+</button>
+      <button id="zoom-out" title="Zoom out (wheel, -)">−</button>
+      <button id="zoom-reset" class="when-zoomed" title="Whole map (double click, 0)">⤢</button>
+      <button id="zoom-follow" title="Follow the selected troop (F)">◎</button>
+      <span id="zoom-level"></span>
+    </div>
+    <div id="banner" class="banner hidden"></div>
+    <div id="loading" class="loading">Loading…</div>
+  </section>
+
+  <aside>
+    <section id="mind" class="mind hidden" aria-label="The mind of a troop">
+      <div class="mind-head">
+        <button id="mind-close" class="back" title="Back to the teams (Esc)">←</button>
+        <span id="mind-icon" class="icon big"></span>
+        <div class="who">
+          <div id="mind-name" class="mname">—</div>
+          <div id="mind-sub" class="msub">—</div>
+        </div>
+        <span id="mind-state" class="mstate">—</span>
+      </div>
+      <div class="mind-body">
+        <div class="vitals">
+          <div><span>Health</span><span class="bar h"><i id="mind-health"></i></span><b id="mind-health-n">0</b></div>
+          <div><span>Ammo</span><span class="bar a"><i id="mind-ammo"></i></span><b id="mind-ammo-n">0</b></div>
+          <p id="mind-route" class="route-line"></p>
+        </div>
+        <div class="tabs" role="tablist">
+          <button data-tab="intentions" class="on">Intentions</button>
+          <button data-tab="beliefs">Beliefs</button>
+          <button data-tab="plans">Plans</button>
+          <button data-tab="trace">Reasoning</button>
+        </div>
+        <input id="mind-filter" class="filter hidden" type="search" placeholder="Filter beliefs…">
+        <div id="mind-content" class="mind-content"></div>
+      </div>
+    </section>
+    <div id="overview" class="overview">
+    <div class="teams">
+      <section class="team allied">
+        <h2><span>Allied</span><span class="count" id="count-100">0/0</span></h2>
+        <ul id="troops-100"></ul>
+      </section>
+      <section class="team axis">
+        <h2><span>Axis</span><span class="count" id="count-200">0/0</span></h2>
+        <ul id="troops-200"></ul>
+      </section>
+    </div>
+    <section class="feed">
+      <h2><span>Events</span></h2>
+      <ol id="events"></ol>
+    </section>
+    </div>
+    <div class="troop-speed" id="troop-speed" title="How fast the troops walk (not the clock of the game)">
+      <span>Troop speed</span>
+      <div class="speeds" role="group" aria-label="Troop speed">
+        <button data-factor="0.5">½×</button>
+        <button data-factor="1" class="on">1×</button>
+        <button data-factor="2">2×</button>
+        <button data-factor="3">3×</button>
+        <button data-factor="5">5×</button>
+      </div>
+    </div>
+    <div class="toggles">
+      <label class="switch"><input type="checkbox" id="show-names" checked><span>Names</span></label>
+      <label class="switch"><input type="checkbox" id="show-bars" checked><span>Health</span></label>
+      <label class="switch"><input type="checkbox" id="show-shots" checked><span>Shots</span></label>
+      <label class="switch"><input type="checkbox" id="show-fov"><span>View cones</span></label>
+      <label class="switch"><input type="checkbox" id="show-routes"><span>All routes</span></label>
+    </div>
+    <div class="hint" id="hint">Click a troop to see its mind · wheel: zoom · drag: move</div>
+  </aside>
+</main>
+
+<footer id="controls" class="hidden">
+  <button id="play" class="play" title="Play / pause (space)" aria-label="Play or pause"></button>
+  <div class="speeds" id="speeds" role="group" aria-label="Speed">
+    <button data-speed="0.5">½×</button>
+    <button data-speed="1" class="on">1×</button>
+    <button data-speed="2">2×</button>
+    <button data-speed="4">4×</button>
+    <button data-speed="8">8×</button>
+  </div>
+  <div class="timeline">
+    <div class="markers" id="markers"></div>
+    <input id="seek" type="range" min="0" max="1000" value="0" step="1" aria-label="Seek">
+  </div>
+  <span id="seek-time">0:00</span>
+</footer>
+<script src="/static/viewer.js"></script>
+</body>
+</html>

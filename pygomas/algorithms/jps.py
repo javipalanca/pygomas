@@ -19,6 +19,13 @@ class JPSAlgorithm(object):
         if downsample:
             m, n = self.array.shape
             self.array = self.array.reshape(m // 8, 8, n // 8, 8).min(axis=(1, 3))
+        # The search reads single cells millions of times: nested Python lists are much
+        # faster than numpy scalar indexing, and index the same way (negative indices wrap,
+        # indices past the end raise IndexError).
+        self.grid = self.array.tolist()
+        self.rows, self.cols = self.array.shape
+        # Straight scans, computed on demand: (dx, dy, line) -> stop of the scan from each cell
+        self._scans = {}
 
     @staticmethod
     def heuristic(a, b, hchoice=EUCLIDEAN):
@@ -33,32 +40,28 @@ class JPSAlgorithm(object):
             return math.sqrt((b[0] - a[0]) ** 2 + (b[1] - a[1]) ** 2)
 
     def blocked(self, cx, cy, dx, dy):
-        if cx + dx < 0 or cx + dx >= self.array.shape[0]:
+        nx = cx + dx
+        ny = cy + dy
+        if nx < 0 or nx >= self.rows:
             return True
-        if cy + dy < 0 or cy + dy >= self.array.shape[1]:
+        if ny < 0 or ny >= self.cols:
             return True
+        grid = self.grid
         if dx != 0 and dy != 0:
-            if (
-                self.array[cx + dx][cy] == OBSTACLE
-                and self.array[cx][cy + dy] == OBSTACLE
-            ):
+            if grid[nx][cy] == OBSTACLE and grid[cx][ny] == OBSTACLE:
                 return True
-            if self.array[cx + dx][cy + dy] == OBSTACLE:
+            if grid[nx][ny] == OBSTACLE:
                 return True
-        else:
-            if dx != 0:
-                if self.array[cx + dx][cy] == OBSTACLE:
-                    return True
-            else:
-                if self.array[cx][cy + dy] == OBSTACLE:
-                    return True
+        elif dx != 0:
+            if grid[nx][cy] == OBSTACLE:
+                return True
+        elif grid[cx][ny] == OBSTACLE:
+            return True
         return False
 
     def dblock(self, cx, cy, dx, dy):
-        if self.array[cx - dx][cy] == OBSTACLE and self.array[cx][cy - dy] == OBSTACLE:
-            return True
-        else:
-            return False
+        grid = self.grid
+        return grid[cx - dx][cy] == OBSTACLE and grid[cx][cy - dy] == OBSTACLE
 
     @staticmethod
     def direction(cx, cy, px, py):
@@ -162,44 +165,78 @@ class JPSAlgorithm(object):
 
                 if (ox, oy) == goal:
                     return ox, oy
+        elif dx != 0:
+            stop, forced = self._straight_scan(dx, 0, ny)[nx]
+            if goal[1] == ny and (goal[0] - nx) * dx > 0 and (stop - goal[0]) * dx >= 0:
+                # the scan reaches the goal before it stops (a blocked goal stops it)
+                return goal if forced or goal[0] != stop else None
+            return (stop, ny) if forced else None
         else:
-            if dx != 0:
-                while True:
-                    if (
-                        not self.blocked(ox, ny, dx, 1)
-                        and self.blocked(ox, ny, 0, 1)
-                        or not self.blocked(ox, ny, dx, -1)
-                        and self.blocked(ox, ny, 0, -1)
-                    ):
-                        return ox, ny
-
-                    ox += dx
-
-                    if self.blocked(ox, ny, 0, 0):
-                        return None
-
-                    if (ox, ny) == goal:
-                        return ox, ny
-
-            else:
-                while True:
-                    if (
-                        not self.blocked(nx, oy, 1, dy)
-                        and self.blocked(nx, oy, 1, 0)
-                        or not self.blocked(nx, oy, -1, dy)
-                        and self.blocked(nx, oy, -1, 0)
-                    ):
-                        return nx, oy
-
-                    oy += dy
-
-                    if self.blocked(nx, oy, 0, 0):
-                        return None
-
-                    if (nx, oy) == goal:
-                        return nx, oy
+            stop, forced = self._straight_scan(0, dy, nx)[ny]
+            if goal[0] == nx and (goal[1] - ny) * dy > 0 and (stop - goal[1]) * dy >= 0:
+                return goal if forced or goal[1] != stop else None
+            return (nx, stop) if forced else None
 
         return self.jump(nx, ny, dx, dy, goal)
+
+    def _straight_scan(self, dx, dy, line):
+        """Where a straight jump stops, for every start cell of a row or a column.
+
+        A horizontal scan (``dx`` = ±1 along row ``line``) or a vertical one (``dy`` = ±1
+        along column ``line``) from a free cell ``c`` stops at ``c`` itself if ``c`` has a
+        forced neighbour, otherwise at the first next cell that is blocked or has a forced
+        neighbour. That does not depend on the goal, so it is computed once per line, from
+        the end backwards; ``jump`` checks the goal on the scanned segment. Entry ``i`` is
+        ``(stop, forced)``: the coordinate along the line where the scan stops, and whether
+        it stops at a jump point (True) or at a blocked cell (False). Same results as
+        scanning cell by cell.
+        """
+        key = (dx, dy, line)
+        scan = self._scans.get(key)
+        if scan is not None:
+            return scan
+        blocked = self.blocked
+        if dx != 0:
+            length, d, y = self.rows, dx, line
+
+            def is_blocked(i):
+                return blocked(i, y, 0, 0)
+
+            def is_forced(i):
+                return (
+                    not blocked(i, y, dx, 1)
+                    and blocked(i, y, 0, 1)
+                    or not blocked(i, y, dx, -1)
+                    and blocked(i, y, 0, -1)
+                )
+
+        else:
+            length, d, x = self.cols, dy, line
+
+            def is_blocked(i):
+                return blocked(x, i, 0, 0)
+
+            def is_forced(i):
+                return (
+                    not blocked(x, i, 1, dy)
+                    and blocked(x, i, 1, 0)
+                    or not blocked(x, i, -1, dy)
+                    and blocked(x, i, -1, 0)
+                )
+
+        scan = [None] * length
+        order = range(length - 1, -1, -1) if d > 0 else range(length)
+        for i in order:
+            if is_blocked(i):
+                continue  # scans start on free cells only
+            if is_forced(i):
+                scan[i] = (i, True)
+            elif is_blocked(i + d):
+                scan[i] = (i + d, False)
+            else:
+                scan[i] = scan[i + d]
+        self._scans[key] = scan
+        return scan
 
     def identify_successors(self, cx, cy, came_from, goal):
         successors = []
@@ -218,11 +255,7 @@ class JPSAlgorithm(object):
 
     def is_free(self, cell):
         x, y = cell
-        return (
-            0 <= x < self.array.shape[0]
-            and 0 <= y < self.array.shape[1]
-            and self.array[x][y] != OBSTACLE
-        )
+        return 0 <= x < self.rows and 0 <= y < self.cols and self.grid[x][y] != OBSTACLE
 
     def nearest_free(self, cell, max_radius=2):
         """Closest free cell around ``cell`` (Chebyshev rings up to ``max_radius``) or None.

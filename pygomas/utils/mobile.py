@@ -54,9 +54,9 @@ class Mobile(object):
         self.velocity.y *= self.velocity_value
         self.velocity.z *= self.velocity_value
 
-    def calculate_new_destination(self, radius_x, radius_y):
-        x = self.position.x + ((random.random() * (radius_x * 2)) - radius_x)
-        z = self.position.z + ((random.random() * (radius_y * 2)) - radius_y)
+    def calculate_new_destination(self, radius_x, radius_y, rng=random):
+        x = self.position.x + ((rng.random() * (radius_x * 2)) - radius_x)
+        z = self.position.z + ((rng.random() * (radius_y * 2)) - radius_y)
 
         # Clamp inside the map limits set by set_size().
         x = min(max(x, self.min_x), self.max_x)

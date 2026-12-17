@@ -1,7 +1,4 @@
-try:
-    from enum import StrEnum
-except ImportError:  # Python < 3.11
-    from strenum import StrEnum
+from enum import StrEnum
 
 
 class Action(StrEnum):
@@ -36,6 +33,7 @@ class Performative(StrEnum):
     CFA = "cfa"
     CFB = "cfb"
     CFM = "cfm"
+    COMMAND = "command"
     DATA = "data"
     DEREGISTER_AGENT = "deregister_agent"
     DEREGISTER_SERVICE = "deregister_service"
@@ -43,10 +41,13 @@ class Performative(StrEnum):
     GET = "get"
     INFORM = "inform"
     INIT = "init"
+    INSPECT = "inspect"
+    INSPECTION = "inspection"
     MOVE = "move"
     OBJECTIVE = "objective"
     PACK = "pack"
     PACK_LOST = "pack_lost"
+    PERCEPTION = "perception"
     REGISTER_AGENT = "register_agent"
     REGISTER_SERVICE = "register"
     SERVICES = "services"

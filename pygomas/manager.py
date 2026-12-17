@@ -1,49 +1,36 @@
+"""The manager agent: the referee of a match.
+
+It owns the :class:`~pygomas.game.world.GameWorld` and runs it at a fixed tick. Troops send
+commands (``command`` messages) and receive perceptions (``perception`` messages); the
+manager never takes a troop's word for its position, health or ammo. Viewers get a snapshot
+of the world every frame.
+"""
+
 import asyncio
-import datetime
-import os
 import json
-import math
-import random
+import os
 import time
-import traceback
+import uuid
 
 import spade
 from loguru import logger
 from spade.agent import Agent
-from pygomas.behaviours import (
-    OneShotBehaviour,
-    PeriodicBehaviour,
-    CyclicBehaviour,
-    TimeoutBehaviour,
-)
 from spade.message import Message
 from spade.template import Template
 
 from pygomas.agents.agent import AbstractAgent, LONG_RECEIVE_WAIT
-from pygomas.agents.bditroop import CLASS_SOLDIER
 from pygomas.agents.service import ServiceAgent
-from pygomas.packs.objpack import ObjectivePack
-from pygomas.packs.pack import PACK_NAME, PACK_NONE, PACK_OBJPACK, PACK_MEDICPACK, PACK_AMMOPACK
-from pygomas.utils.mobile import Mobile
-from pygomas.utils.sight import Sight
-from pygomas.utils.vector import Vector3D
+from pygomas.behaviours import CyclicBehaviour, OneShotBehaviour, PeriodicBehaviour
+from pygomas.game import GameWorld, Rules
+from pygomas.game.modes import TEAM_NAMES
+from pygomas.game import replay
+from pygomas.game.results import match_results
 from . import __version__
-from .config import (
-    Config,
-    MIN_HEALTH,
-    TEAM_NONE,
-    TEAM_ALLIED,
-    TEAM_AXIS,
-    MISSING_SHOT_PROBABILITY,
-)
+from .config import Config, TEAM_ALLIED, TEAM_AXIS
 from .map import TerrainMap
 from .ontology import Action, Belief, Performative, Service as ServiceOnto
-from .server import Server, TCP, Msg
-from .stats import GameStatistic
-
-MILLISECONDS_IN_A_SECOND: int = 1000
-
-DEFAULT_PACK_QTY: int = 20
+from .protocol import bare, parse_body, sent_by, wire_perception
+from .server import DEFAULT_HOST as DEFAULT_RENDER_HOST, Msg, Server, TCP
 
 ARG_PLAYERS: int = 0
 ARG_MAP_NAME: int = 1
@@ -51,939 +38,494 @@ ARG_FPS: int = 2
 ARG_MATCH_TIME: int = 3
 ARG_MAP_PATH: int = 4
 
-WIDTH: int = 3
+
+def render_message(snapshot):
+    """A world snapshot in the format of the TCP render protocol (pygame, Unity...)."""
+    return {
+        Msg.AGENTS: [
+            {
+                Msg.CONTENT_NAME: a["name"],
+                Msg.CONTENT_TYPE: a["type"],
+                Msg.CONTENT_TEAM: a["team"],
+                Msg.CONTENT_HEALTH: a["health"],
+                Msg.CONTENT_AMMO: a["ammo"],
+                Msg.CONTENT_CARRYINGFLAG: a["carrying"],
+                Msg.CONTENT_POSITION: a["position"],
+                Msg.CONTENT_VELOCITY: a["velocity"],
+                Msg.CONTENT_HEADING: a["heading"],
+            }
+            for a in snapshot["agents"]
+        ],
+        Msg.PACKS: [
+            {
+                Msg.CONTENT_NAME: p["id"],
+                Msg.CONTENT_TYPE: p["type"],
+                Msg.CONTENT_POSITION: p["position"],
+            }
+            for p in snapshot["packs"]
+        ],
+    }
 
 
-class MicroAgent:
-    def __init__(self):
-        self.jid = ""
-        self.team = TEAM_NONE
-        self.locate = Mobile()
-        self.is_carrying_objective = False
-        self.is_shooting = False
-        self.health = 0
-        self.ammo = 0
-        self.type = 0
-        self.is_updated = False
-
-    def __str__(self):
-        return "<{} Team({}) Health({}) Ammo({}) Obj({})>".format(
-            self.jid, self.team, self.health, self.ammo, self.is_carrying_objective
-        )
-
-
-class DinObject:
-    def __str__(self):
-        return "DO({},{})".format(PACK_NAME[self.type], self.position)
-
-    def __init__(self):
-        self.position = Vector3D()
-        self.type = PACK_NONE
-        self.team = TEAM_NONE
-        self.is_taken = False
-        self.owner = 0
-        self.jid = None
+def winner_name(team):
+    return TEAM_NAMES.get(team, "NOBODY") if team is not None else "NOBODY"
 
 
 class Manager(AbstractAgent, Agent):
     def __init__(
-            self,
-            name="cmanager@localhost",
-            passwd="secret",
-            players=10,
-            fps=33,
-            match_time=380,
-            map_name="map_01",
-            map_path=None,
-            service_jid="cservice@localhost",
-            service_passwd="secret",
-            port=8001,
-            stats_file="pygomas_stats.txt",
+        self,
+        name="cmanager@localhost",
+        passwd="secret",
+        players=10,
+        fps=33,
+        match_time=380,
+        map_name="map_01",
+        map_path=None,
+        service_jid="cservice@localhost",
+        service_passwd="secret",
+        port=8001,
+        stats_file="pygomas_stats.txt",
+        render_host=None,
+        xmpp_port=5222,
+        rules=None,
+        seed=None,
+        mode=None,
+        replay_path=None,
+        web_viewer=None,
+        results_file=None,
     ):
-
         AbstractAgent.__init__(self, name, service_jid=service_jid)
-        Agent.__init__(self, name, passwd)
+        Agent.__init__(self, name, passwd, port=xmpp_port)
 
-        self.game_statistic = GameStatistic()
         self.max_total_agents = players
         self.fps = 1 / fps
-        self.match_time = match_time
         self.map_name = str(map_name)
         self.port = port
         self.stats_file = stats_file
         self.config = Config(data_path=map_path)
-        self.number_of_agents = 0
-        self.agents = {}
-        self.match_init = 0
-        self.domain = name.split("@")[1]
-        self.objective_agent = None
-        self.service_agent = ServiceAgent(jid=self.service_jid, password=service_passwd)
-        self.render_server = Server(map_name=self.map_name, port=self.port)
-        self.din_objects = dict()
+        self.xmpp_port = xmpp_port
+        self.service_agent = ServiceAgent(
+            jid=self.service_jid, password=service_passwd, port=xmpp_port
+        )
+        self.render_server = Server(
+            map_name=self.map_name,
+            port=self.port,
+            host=DEFAULT_RENDER_HOST if render_host is None else render_host,
+        )
+        self.rules = rules if rules is not None else Rules()
+        self.rules.match_time = float(match_time)
+        self.seed = seed
+        self.mode = mode
         self.map = TerrainMap()
+        self.world = None
+        # Replay file (written if replay_path is given) and web viewer (if any)
+        self.replay_path = replay_path
+        self.replay = None
+        self.web_viewer = web_viewer
+        if web_viewer is not None:
+            web_viewer.inspector = self.inspect_troop
+            web_viewer.speed_setter = self.set_troop_speed
+        self._inspections = {}  # thread -> (troop, future of its answer)
+        self._minds = {}  # troop -> its last answer (shown when it cannot answer anymore)
+        self.results_file = results_file
+        self._viewer_events = []  # events since the last recorded frame
+        self.match_init = 0.0  # wall clock when the match started
         self.game_finished = False
+        self._last_frame = 0.0
+        # Load figures: ticks run, seconds spent in them, worst tick, perceptions sent
+        self.ticks = 0
+        self.tick_seconds = 0.0
+        self.tick_max = 0.0
+        self.perceptions_sent = 0
+
+    @property
+    def agents(self):
+        """The troops of the world (name -> TroopState)."""
+        return self.world.troops if self.world is not None else {}
+
+    @property
+    def number_of_agents(self):
+        return len(self.agents)
 
     async def stop(self):
+        self.close_replay()
         if self.render_server is not None:
             await self.render_server.stop()
             self.render_server = None
+        if self.web_viewer is not None:
+            await self.web_viewer.stop()
+            self.web_viewer = None
         coros = [super().stop()]
-        for agent in (self.objective_agent, self.service_agent):
-            if agent is not None:
-                coros.append(agent.stop())
+        if self.service_agent is not None:
+            coros.append(self.service_agent.stop())
         await asyncio.gather(*coros)
 
+    def create_world(self):
+        self.map.load_map(self.map_name, self.config)
+        self.world = GameWorld(self.map, self.rules, mode=self.mode, seed=self.seed)
+        return self.world
+
     async def setup(self):
-        class InitBehaviour(OneShotBehaviour):
-            async def run(self):
-                logger.success(
-                    "Manager (Expected Agents): {}".format(self.agent.max_total_agents)
-                )
-
-                # for i in range(1, self.agent.max_total_agents + 1):
-                while self.agent.number_of_agents < self.agent.max_total_agents:
-                    msg = await self.receive(timeout=LONG_RECEIVE_WAIT)
-                    if msg:
-                        content = json.loads(msg.body)
-
-                        name = content[Belief.NAME]
-                        type_ = content[Action.TYPE]
-                        team = content[Belief.TEAM]
-
-                        self.agent.agents[name] = MicroAgent()
-                        self.agent.agents[name].jid = name
-                        self.agent.agents[name].type = int(type_)
-                        self.agent.agents[name].team = int(team)
-                        self.agent.agents[name].health = 100
-
-                        logger.success("Manager: [" + name + "] is Ready!")
-                        self.agent.number_of_agents += 1
-                    else:
-                        logger.warning("Manager: Still waiting for agents...")
-                logger.success(
-                    "Manager (Accepted Agents): " + str(self.agent.number_of_agents)
-                )
-                for agent in self.agent.agents.values():
-                    msg = Message()
-                    msg.set_metadata(str(Performative.PERFORMATIVE), str(Performative.INIT))
-                    msg.to = agent.jid
-                    msg.body = json.dumps({Action.MAP: self.agent.map_name})
-                    await self.send(msg)
-                    logger.success(
-                        "Manager: Sending notification to fight to: " + agent.jid
-                    )
-
-                await self.agent.inform_objectives(self)
-                self.agent.match_init = time.time()
-
-                # The match clock starts now that every troop has joined.
-                self.agent.launch_game_timeout_inform_behaviour()
-                logger.success(
-                    "Manager: match started ({} seconds)".format(self.agent.match_time)
-                )
-
-                # Behaviour to check if all alied troops are alive
-                self.agent.launch_check_allied_health()
-
-                # Behaviour to refresh all render engines connected
-                self.agent.launch_render_engine_inform_behaviour()
-
         logger.success(
-            "pygomas {} (c) VRAIN 2005-{} (VRAIN/UPV)".format(
-                __version__, time.strftime("%Y")
-            )
+            "pygomas {} (c) VRAIN 2005-{} (VRAIN/UPV)".format(__version__, time.strftime("%Y"))
         )
         logger.success("Powered by SPADE {}".format(spade.__version__))
+        self.create_world()
 
         template = Template()
         template.set_metadata(str(Performative.PERFORMATIVE), str(Performative.INIT))
-        self.add_behaviour(InitBehaviour(), template)
+        self.add_behaviour(self.InitBehaviour(), template)
+
+        template = Template()
+        template.set_metadata(str(Performative.PERFORMATIVE), str(Performative.COMMAND))
+        self.add_behaviour(self.CommandBehaviour(), template)
+
+        template = Template()
+        template.set_metadata(str(Performative.PERFORMATIVE), str(Performative.INSPECTION))
+        self.add_behaviour(self.InspectionBehaviour(), template)
 
         await self.service_agent.start(auto_register=True)
         self.register_service(ServiceOnto.MANAGEMENT)
-
         await self.render_server.start()
-        self.map.load_map(self.map_name, self.config)
+        if self.web_viewer is not None:
+            await self.web_viewer.start()
 
-        # Behaviour to listen to data (position, health?, and so on) from troop agents
-        self.launch_data_from_troop_listener_behaviour()
+    # ------------------------------------------------------------------ joining
 
-        # Behaviour to handle Shot messages
-        self.launch_shoot_responder_behaviour()
+    class InitBehaviour(OneShotBehaviour):
+        """Waits for every troop (``INIT``), then starts the match."""
 
-        # Behaviour to handle Pack Management: Creation and Destruction
-        self.launch_pack_management_responder_behaviour()
-
-        await self.create_objectives()  # We need to do this when online
-
-        class RecvAllBehaviour(CyclicBehaviour):
-            async def run(self):
+        async def run(self):
+            agent = self.agent
+            world = agent.world
+            logger.success("Manager (Expected Agents): {}".format(agent.max_total_agents))
+            while len(world.troops) < agent.max_total_agents:
                 msg = await self.receive(timeout=LONG_RECEIVE_WAIT)
-                if msg:
-                    logger.info("Manager: Received message: {}".format(msg))
-        #self.add_behaviour(RecvAllBehaviour())
-
-
-    # Behaviour to refresh all render engines connected
-    def launch_render_engine_inform_behaviour(self):
-        class InformRenderEngineBehaviour(PeriodicBehaviour):
-            async def run(self):
-                if (
-                        self.agent.render_server
-                        and len(self.agent.render_server.get_connections()) != 0
-                        and all(a.is_updated for a in self.agent.agents.values())
-                        and len(self.agent.agents) == self.agent.number_of_agents
-                ):
-
-                    msg = {
-                        Msg.AGENTS: [
-                            {
-                                Msg.CONTENT_NAME: agent.jid.split("@")[0],
-                                Msg.CONTENT_TYPE: agent.type,
-                                Msg.CONTENT_TEAM: agent.team,
-                                Msg.CONTENT_HEALTH: agent.health,
-                                Msg.CONTENT_AMMO: agent.ammo,
-                                Msg.CONTENT_CARRYINGFLAG: agent.is_carrying_objective,
-                                Msg.CONTENT_POSITION: [
-                                    agent.locate.position.x,
-                                    agent.locate.position.y,
-                                    agent.locate.position.z,
-                                ],
-                                Msg.CONTENT_VELOCITY: [
-                                    agent.locate.velocity.x,
-                                    agent.locate.velocity.y,
-                                    agent.locate.velocity.z,
-                                ],
-                                Msg.CONTENT_HEADING: [
-                                    agent.locate.heading.x,
-                                    agent.locate.heading.y,
-                                    agent.locate.heading.z,
-                                ],
-                            }
-                            for agent in self.agent.agents.values()  # if agent.is_updated
-                        ],
-                        Msg.PACKS: [
-                            {
-                                Msg.CONTENT_NAME: pack.render_id,
-                                Msg.CONTENT_TYPE: pack.type,
-                                Msg.CONTENT_POSITION: [
-                                    pack.position.x,
-                                    pack.position.y,
-                                    pack.position.z,
-                                ],
-                            }
-                            for pack in self.agent.din_objects.values()
-                            if not pack.is_taken
-                        ],
-                    }
-
-                    for task in self.agent.render_server.get_connections():
-                        if self.agent.render_server.is_ready(task):
-                            self.agent.render_server.send_msg_to_render_engine(
-                                task, TCP.AGL, msg
-                            )
-
-        self.add_behaviour(InformRenderEngineBehaviour(self.fps))
-        logger.debug("InformRenderEngineBehaviour started.")
-
-    # Behaviour to listen to data (position, health?, and so on) from troop agents
-    def launch_data_from_troop_listener_behaviour(self):
-        class DataFromTroopBehaviour(CyclicBehaviour):
-            async def run(self):
-                msg = await self.receive(timeout=LONG_RECEIVE_WAIT)
-                if self.mailbox_size() > self.agent.max_total_agents + 1:
-                    logger.error("TOO MUCH PENDING MSG: {}".format(self.mailbox_size()))
-                try:
-                    if msg:
-                        content = json.loads(msg.body)
-                        id_agent = content[Belief.NAME]
-                        if id_agent not in self.agent.agents:
-                            # Troops start reporting before their INIT is processed.
-                            logger.debug("DATA from unregistered agent {}".format(id_agent))
-                            return
-
-                        self.agent.agents[id_agent].locate.position.x = int(content[Action.X])
-                        self.agent.agents[id_agent].locate.position.y = int(content[Action.Y])
-                        self.agent.agents[id_agent].locate.position.z = int(content[Action.Z])
-                        self.agent.agents[id_agent].is_updated = True
-
-                        self.agent.agents[id_agent].locate.velocity.x = float(
-                            content[Action.VEL_X]
-                        )
-                        self.agent.agents[id_agent].locate.velocity.y = float(
-                            content[Action.VEL_Y]
-                        )
-                        self.agent.agents[id_agent].locate.velocity.z = float(
-                            content[Action.VEL_Z]
-                        )
-
-                        self.agent.agents[id_agent].locate.heading.x = float(
-                            content[Action.HEAD_X]
-                        )
-                        self.agent.agents[id_agent].locate.heading.y = float(
-                            content[Action.HEAD_Y]
-                        )
-                        self.agent.agents[id_agent].locate.heading.z = float(
-                            content[Action.HEAD_Z]
-                        )
-
-                        self.agent.agents[id_agent].health = int(content[Belief.HEALTH])
-                        self.agent.agents[id_agent].ammo = int(content[Belief.AMMO])
-
-                        packs = await self.agent.check_objects_at_step(
-                            id_agent, behaviour=self
-                        )
-                        fov_objects = self.agent.look(id_agent)
-                        content = {Action.PACKS: packs, Action.FOV: fov_objects}
-                        msg = Message(to=id_agent)
-                        msg.set_metadata(str(Performative.PERFORMATIVE), str(Performative.DATA))
-                        msg.body = json.dumps(content)
-
-                        await self.send(msg)
-                        if self.agent.check_game_finished(id_agent):
-                            await self.agent.inform_game_finished("ALLIED", self)
-                            logger.success(
-                                "\n\nManager:  GAME FINISHED!! Winner Team: ALLIED! (Target Returned)\n"
-                            )
-                except Exception as e:
-                    logger.warning("Exception at DataFromTroopBehaviour: {}".format(e))
-                    logger.warning(traceback.format_exc())
-
-        template = Template()
-        template.set_metadata(str(Performative.PERFORMATIVE), str(Performative.DATA))
-
-        self.add_behaviour(DataFromTroopBehaviour(), template)
-
-    # Behaviour to handle Shot messages
-    def launch_shoot_responder_behaviour(self):
-        class ShootResponderBehaviour(CyclicBehaviour):
-            async def run(self):
-                msg = await self.receive(timeout=LONG_RECEIVE_WAIT)
-                if msg:
-                    content = json.loads(msg.body)
-                    shooter_id = content[Belief.NAME]
-                    aim = int(content[Action.AIM])
-                    shots = int(content[Action.SHOTS])
-                    victim_pos = Vector3D(x=content[Action.X], y=content[Action.Y], z=content[Action.Z])
-                    try:
-                        shooter = self.agent.agents[shooter_id]
-                    except KeyError:
-                        return
-
-                    victim = self.agent.shoot(shooter_id, victim_pos)
-                    self.agent.game_statistic.shoot(victim, shooter.team)
-
-                    if victim is None:
-                        return
-
-                    damage = 2 if shooter.type == CLASS_SOLDIER else 1
-                    damage *= max(0, shots)
-                    victim.health -= damage
-                    logger.info("Victim hit: {}".format(victim))
-
-                    if victim.health <= 0:
-                        victim.health = 0
-                        logger.info("Agent {} died.".format(victim.jid))
-
-                        if victim.is_carrying_objective:
-                            victim.is_carrying_objective = False
-                            logger.info(
-                                "Agent {} lost the ObjectivePack.".format(victim.jid)
-                            )
-
-                            for din_object in self.agent.din_objects.values():
-
-                                if din_object.type == PACK_OBJPACK:
-                                    din_object.is_taken = False
-                                    din_object.owner = 0
-                                    msg_pack = Message(to=str(din_object.jid))
-                                    msg_pack.set_metadata(
-                                        Performative.PERFORMATIVE, Performative.PACK_LOST
-                                    )
-                                    din_object.position.x = victim.locate.position.x
-                                    din_object.position.y = victim.locate.position.y
-                                    din_object.position.z = victim.locate.position.z
-                                    msg_pack.body = json.dumps(
-                                        {
-                                            Action.X: victim.locate.position.x,
-                                            Action.Y: victim.locate.position.y,
-                                            Action.Z: victim.locate.position.z,
-                                        }
-                                    )
-                                    await self.send(msg_pack)
-
-                                    # Statistics
-                                    self.agent.game_statistic.objective_lost(
-                                        victim.team
-                                    )
-                                    break
-
-                    msg_shot = Message(to=victim.jid)
-                    msg_shot.set_metadata(str(Performative.PERFORMATIVE), str(Performative.SHOOT))
-                    msg_shot.body = json.dumps({Action.DEC_HEALTH: damage})
-                    await self.send(msg_shot)
-
-        template = Template()
-        template.set_metadata(str(Performative.PERFORMATIVE), str(Performative.SHOOT))
-        self.add_behaviour(ShootResponderBehaviour(), template)
-
-    # Behaviour to handle Pack Management: Creation and Destruction
-    def launch_pack_management_responder_behaviour(self):
-        class PackManagementResponderBehaviour(CyclicBehaviour):
-            async def run(self):
-                msg = await self.receive(LONG_RECEIVE_WAIT)
-                if msg:
-                    content = json.loads(msg.body)
-
-                    id_ = content[Belief.NAME]
-                    action = content[Action.ACTION]
-
-                    if action == Action.DESTROY:
-                        self.agent.game_statistic.pack_destroyed(
-                            self.agent.din_objects[id_]
-                        )
-
-                        try:
-                            del self.agent.din_objects[id_]
-                            logger.info("Pack removed")
-                        except KeyError:
-                            logger.info("Pack {} cannot be erased".format(id_))
-                        return
-
-                    if action == Action.CREATE:
-                        type_ = int(content[Action.TYPE])
-                        team = int(content[Belief.TEAM])
-
-                        x = float(content[Action.X])
-                        y = float(content[Action.Y])
-                        z = float(content[Action.Z])
-
-                        din_object = DinObject()
-                        din_object.jid = msg.sender
-                        din_object.type = type_
-                        if din_object.type == PACK_OBJPACK:
-                            din_object.render_id = 1
-                        else:
-                            din_object.render_id = abs(hash(din_object.jid)) % 1024
-                        din_object.team = team
-                        din_object.position.x = x
-                        din_object.position.y = y
-                        din_object.position.z = z
-
-                        self.agent.din_objects[din_object.jid] = din_object
-                        logger.info("Added DinObject {}".format(din_object))
-
-                        self.agent.game_statistic.pack_created(din_object, team)
-
-                    else:
-                        logger.warning("Action not identified: {}".format(action))
-                        return
-
-        template = Template()
-        template.set_metadata(str(Performative.PERFORMATIVE), str(Performative.PACK))
-        self.add_behaviour(PackManagementResponderBehaviour(), template)
-
-    # Behaviour to inform all agents that game has finished by time
-    def launch_game_timeout_inform_behaviour(self):
-        class GameTimeoutInformBehaviour(TimeoutBehaviour):
-            async def run(self):
-                logger.success(
-                    "\n\nManager:  GAME FINISHED!! Winner Team: AXIS! (Time Expired)\n"
-                )
-                await self.agent.inform_game_finished("AXIS!", self)
-
-        timeout = datetime.datetime.now() + datetime.timedelta(seconds=self.match_time)
-        self.add_behaviour(GameTimeoutInformBehaviour(start_at=timeout))
-
-    # Behaviour to inform all agents that game has finished because all allied troops died
-    def launch_check_allied_health(self):
-        class CheckAlliedHealthBehaviour(PeriodicBehaviour):
-            async def run(self):
-                allied_alive = False
-                for agent in self.agent.agents.values():
-                    if agent.team == TEAM_AXIS:
-                        continue
-                    if agent.health > 0:
-                        allied_alive = True
-                        break
-                if not allied_alive:
-                    logger.success("\n\nManager:  GAME FINISHED!! Winner Team: AXIS!\n")
-                    await self.agent.inform_game_finished("AXIS!", self)
-
-        self.add_behaviour(CheckAlliedHealthBehaviour(20 * self.fps))
-
-    async def check_objects_at_step(self, id_agent, behaviour):
-
-        if len(self.din_objects) <= 0:
-            return
-
-        if self.agents[id_agent].health <= 0:
-            return
-
-        xmin = self.agents[id_agent].locate.position.x - WIDTH
-        zmin = self.agents[id_agent].locate.position.z - WIDTH
-        xmax = self.agents[id_agent].locate.position.x + WIDTH
-        zmax = self.agents[id_agent].locate.position.z + WIDTH
-
-        packs = []
-
-        keys = list(self.din_objects.keys())
-        for key in keys:
-            if key not in self.din_objects:
-                continue
-            din_object = self.din_objects[key]
-            if (
-                    din_object.type == PACK_MEDICPACK
-                    and self.agents[id_agent].health >= 100
-            ):
-                continue
-            if din_object.type == PACK_AMMOPACK and self.agents[id_agent].ammo >= 100:
-                continue
-            if (
-                    din_object.type == PACK_OBJPACK
-                    and din_object.is_taken
-                    and din_object.owner != 0
-            ):
-                continue
-
-            if (
-                    xmin <= din_object.position.x <= xmax
-                    and zmin <= din_object.position.z <= zmax
-            ):
-                # Agent has stepped on pack
-                id_ = din_object.jid
-                type_ = din_object.type
-                owner = str(din_object.jid)
-                content = None
-
-                team = self.agents[id_agent].team
-                self.game_statistic.pack_taken(din_object, team)
-
-                if din_object.type == PACK_MEDICPACK:
-                    quantity = DEFAULT_PACK_QTY
-                    try:
-                        del self.din_objects[id_]
-                        logger.info(
-                            self.agents[id_agent].jid
-                            + ": got a medic pack "
-                            + str(din_object.jid)
-                        )
-                        content = {Action.TYPE: type_, Action.QTY: quantity}
-
-                    except KeyError:
-                        logger.error("Could not delete the din object {}".format(id_))
-
-                elif din_object.type == PACK_AMMOPACK:
-                    quantity = DEFAULT_PACK_QTY
-                    try:
-                        del self.din_objects[id_]
-                        logger.info(
-                            self.agents[id_agent].jid
-                            + ": got an ammo pack "
-                            + str(din_object.jid)
-                        )
-                        content = {Action.TYPE: type_, Action.QTY: quantity}
-                    except KeyError:
-                        logger.error("Could not delete the din object {}".format(id_))
-
-                elif din_object.type == PACK_OBJPACK:
-                    if team == TEAM_ALLIED:
-                        logger.info(
-                            "{}: got the objective pack ".format(
-                                self.agents[id_agent].jid
-                            )
-                        )
-                        din_object.is_taken = True
-                        din_object.owner = id_agent
-                        (
-                            din_object.position.x,
-                            din_object.position.y,
-                            din_object.position.z,
-                        ) = (0.0, 0.0, 0.0)
-                        self.agents[id_agent].is_carrying_objective = True
-                        content = {Action.TYPE: type_, Action.QTY: 0, Belief.TEAM: TEAM_ALLIED}
-
-                    elif team == TEAM_AXIS:
-                        if din_object.is_taken:
-                            logger.info(
-                                f"{self.agents[id_agent].jid}: returned the objective pack {din_object.jid}"
-                            )
-                            din_object.is_taken = False
-                            din_object.owner = 0
-                            din_object.position.x = self.map.get_target_x()
-                            din_object.position.y = self.map.get_target_y()
-                            din_object.position.z = self.map.get_target_z()
-                            content = {Action.TYPE: type_, Action.QTY: 0, Belief.TEAM: TEAM_AXIS}
-
-                # // Send a destroy/taken msg to pack and an inform msg to agent
-                if content:
-                    content = json.dumps(content)
-                    msg = Message(to=owner)
-                    msg.set_metadata(str(Performative.PERFORMATIVE), str(Belief.PACK_TAKEN))
-                    msg.body = content
-                    await behaviour.send(msg)
-                    packs.append(content)
-        return packs
-
-    def look(self, name):
-        fov_objects = self.get_objects_in_field_of_view(name)
-        content = []
-        for fov_object in fov_objects:
-            obj = {
-                Belief.TEAM: fov_object.team,
-                Action.TYPE: fov_object.type,
-                Action.ANGLE: fov_object.angle,
-                Action.DISTANCE: fov_object.distance,
-                Belief.HEALTH: fov_object.health,
-                Action.X: fov_object.position.x,
-                Action.Y: fov_object.position.y,
-                Action.Z: fov_object.position.z,
-            }
-            content.append(obj)
-        return content
-
-    def get_objects_in_field_of_view(self, id_agent):
-        objects_in_sight = list()
-        agent = None
-
-        # for k, a in self.agents.items():
-        #    if a.jid == id_agent:
-        #        agent = a
-        #        break
-        agent = self.agents[id_agent]
-
-        if agent is None or agent.locate.heading.length() == 0:
-            return objects_in_sight
-
-        dot_angle = float(agent.locate.angle)
-
-        # am I watching agents?
-        for a in self.agents.values():
-            if a.jid == id_agent:
-                continue
-            if (
-                    a.health <= MIN_HEALTH
-            ):  # WARNING, we may be interested in seeing dead agents
-                continue
-
-            v = Vector3D(v=a.locate.position)
-            v.sub(agent.locate.position)
-
-            distance = v.length()
-
-            # check distance
-            # get distance to the closest wall
-            distance_terrain = self.intersect_with_walls(
-                agent.locate.position, v
-            )  # a.locate.heading)
-
-            # check distance
-            if distance < agent.locate.view_radius and distance < distance_terrain:
-
-                # check angle
-                angle = agent.locate.heading.dot(v)
-                try:
-                    angle /= agent.locate.heading.length() * v.length()
-                except ZeroDivisionError:
-                    angle = 0
-
-                if angle >= 0:
-                    angle = min(1, angle)
-                    angle = math.acos(angle)
-                    if angle <= dot_angle:
-                        s = Sight()
-                        s.distance = distance
-                        s.m_id = a.jid
-                        s.position = a.locate.position
-                        s.team = a.team
-                        s.type = a.type
-                        s.angle = angle
-                        s.health = a.health
-                        objects_in_sight.append(s)
-
-        # am I watching objects?
-        if len(self.din_objects) > 0:
-
-            for din_object in self.din_objects.values():
-
-                v = Vector3D(v=din_object.position)
-                v.sub(agent.locate.position)
-
-                distance = v.length()
-
-                # check distance
-                # get distance to the closest wall
-                distance_terrain = self.intersect_with_walls(
-                    agent.locate.position, v
-                )  # a.locate.heading)
-
-                if distance < agent.locate.view_radius and distance < distance_terrain:
-
-                    angle = agent.locate.heading.dot(v)
-                    try:
-                        angle /= agent.locate.heading.length() * v.length()
-                    except ZeroDivisionError:
-                        angle = 0
-
-                    if angle >= 0:
-                        angle = min(1, angle)
-                        angle = math.acos(angle)
-                        if angle <= dot_angle:
-                            s = Sight()
-                            s.distance = distance
-                            s.m_id = din_object.jid
-                            s.position = din_object.position
-                            s.team = din_object.team
-                            s.type = din_object.type
-                            s.angle = angle
-                            s.health = -1
-                            objects_in_sight.append(s)
-
-        return objects_in_sight
-
-    def shoot(self, shooter_agent_id, victim_position):
-        """
-        Agent with id id_agent shoots
-        :param shooter_agent_id: agent who shoots
-        :param victim_position: the coordinates of the victim to be shot
-        :return: agent shot or None
-        """
-        victim = None
-        min_distance = 1e10
-
-        if random.random() <= MISSING_SHOT_PROBABILITY:
+                if msg is None:
+                    logger.warning("Manager: Still waiting for agents...")
+                    continue
+                agent.handle_init(msg)
+            logger.success("Manager (Accepted Agents): {}".format(len(world.troops)))
+            await agent.start_match(self)
+
+    def handle_init(self, msg):
+        content = parse_body(msg, Belief.NAME, Action.TYPE, Belief.TEAM)
+        if content is None:
             return None
-
+        name = str(content[Belief.NAME])
         try:
-            shooter_agent = Mobile()
-            shooter_agent.position = self.agents[shooter_agent_id].locate.position
-            shooter_agent.destination = Vector3D(victim_position)
-            shooter_agent.calculate_new_orientation(shooter_agent.destination)
-        except KeyError:
+            type_ = int(content[Action.TYPE])
+            team = int(content[Belief.TEAM])
+        except (TypeError, ValueError):
+            logger.warning("Ignoring INIT with a bad type/team: {}".format(content))
             return None
+        if not sent_by(msg, name):
+            logger.warning("Ignoring INIT of {} sent by {}".format(name, msg.sender))
+            return None
+        if name in self.world.troops:
+            logger.debug("Ignoring a repeated INIT of {}".format(name))  # troops resend it
+            return None
+        troop = self.world.join(name, type_, team)
+        if troop is not None:
+            logger.success("Manager: [" + name + "] is Ready!")
+        return troop
 
-        victim, min_distance = self._check_agents_in_row(
-            shooter_agent_id, shooter_agent, victim, min_distance
-        )
-
-        if victim is not None:
-            shooter_agent.destination = victim.locate.position
-            shooter_agent.calculate_new_orientation(shooter_agent.destination)
-            distance_to_obstacle = self.intersect_with_walls(
-                shooter_agent.position, shooter_agent.heading, min_distance
-            )
-            if distance_to_obstacle != 0.0 and distance_to_obstacle < min_distance:
-                victim = None
-
-        return victim
-
-    def _check_agents_in_row(
-            self, shooter_agent_id, shooter_agent, victim, min_distance
-    ):
-        for agent in self.agents.values():
-            if agent.jid == shooter_agent_id:
-                continue
-            if agent.health <= 0:
-                continue
-
-            shooter_position = Vector3D(shooter_agent.position)
-            shooter_position.sub(agent.locate.position)
-
-            dv = shooter_position.dot(shooter_agent.heading)
-            d2 = shooter_agent.heading.dot(shooter_agent.heading)
-            sq = (dv * dv) - ((d2 * shooter_position.dot(shooter_position)) - 4)
-
-            if sq >= 0 and d2 != 0:
-                sq = math.sqrt(sq)
-                dist1 = (-dv + sq) / d2
-                dist2 = (-dv - sq) / d2
-                distance = dist1 if dist1 < dist2 else dist2
-
-                if 0 < distance < min_distance:
-                    min_distance = distance
-                    victim = agent
-        return victim, min_distance
-
-    def intersect_with_walls(self, origin, vector, distance=1e10):
-        """
-        :param origin:
-        :param vector:
-        :param distance:
-        :return: 0.0 if it does not intersect
-        """
-
-        try:
-
-            if vector.length() == 0:
-                return 0.0
-
-            step = Vector3D(v=vector)
-            step.normalize()
-            inc = 0
-            sgn = 1.0
-            e = 0.0
-
-            if abs(step.x) > abs(step.z):
-
-                if step.z < 0:
-                    sgn = -1
-
-                step.x /= abs(step.x)
-                step.z /= abs(step.x)
-            else:
-
-                if step.x < 0:
-                    sgn = -1
-
-                inc = 1
-                step.x /= abs(step.z)
-                step.z /= abs(step.z)
-
-            error = Vector3D(x=0, y=0, z=0)
-            point = Vector3D(v=origin)
-
-            while True:
-
-                if inc == 0:
-
-                    if e + abs(step.z) + 0.5 >= 1:
-                        point.z += sgn
-                        e -= 1
-
-                    e += abs(step.z)
-                    point.x += step.x
-                else:
-
-                    if e + abs(step.x) + 0.5 >= 1:
-                        point.x += sgn
-                        e -= 1
-
-                    e += abs(step.x)
-                    point.z += step.z
-
-                if not self.map.can_walk(
-                        int(math.floor(point.x)), int(math.floor(point.z))
-                ):
-                    return error.length()
-
-                if point.x < 0 or point.y < 0 or point.z < 0:
-                    break
-                if point.x >= (self.map.get_size_x()) or point.z >= (
-                        self.map.get_size_z()
-                ):
-                    break
-                error.add(step)
-                if error.length() > distance:
-                    return error.length()
-        except Exception as e:
-            logger.error(
-                "INTERSECT FAILED: (origin: {}) (vector: {}): {}".format(
-                    origin, vector, e
-                )
-            )
-
-        return 0.0
-
-    def check_game_finished(self, id_agent):
-        if self.agents[id_agent].team == TEAM_AXIS:
-            return False
-        if not self.agents[id_agent].is_carrying_objective:
-            return False
-
-        if (
-                self.map.allied_base.init.x
-                < self.agents[id_agent].locate.position.x
-                < self.map.allied_base.end.x
-                and self.map.allied_base.init.z
-                < self.agents[id_agent].locate.position.z
-                < self.map.allied_base.end.z
-        ):
-            return True
-        return False
-
-    async def create_objectives(self):
-
-        jid = "objectivepack@" + self.domain
-        self.objective_agent = ObjectivePack(
-            name=jid,
-            passwd="secret",
-            manager_jid=str(self.jid),
-            x=self.map.get_target_x(),
-            z=self.map.get_target_z(),
-            team=TEAM_NONE,
-        )
-        await self.objective_agent.start()
-
-    async def inform_objectives(self, behaviour):
-
-        msg = Message()
-        msg.set_metadata(str(Performative.PERFORMATIVE), str(Performative.OBJECTIVE))
-        content = {
-            Action.X: self.map.get_target_x(),
-            Action.Y: self.map.get_target_y(),
-            Action.Z: self.map.get_target_z(),
-        }
-        msg.body = json.dumps(content)
-        for agent in self.agents.values():
-            msg.to = agent.jid
-            logger.info("Sending objective to {}: {}".format(agent.jid, msg))
+    async def start_match(self, behaviour):
+        world = self.world
+        for troop in world.troops.values():
+            msg = Message(to=troop.name)
+            msg.set_metadata(str(Performative.PERFORMATIVE), str(Performative.INIT))
+            msg.body = json.dumps({Action.MAP: self.map_name})
             await behaviour.send(msg)
-        logger.info("Manager: Sending Objective notification to agents")
+            logger.success("Manager: Sending notification to fight to: " + troop.name)
+        world.start()
+        self.open_replay()
+        for troop in world.troops.values():
+            msg = Message(to=troop.name)
+            msg.set_metadata(str(Performative.PERFORMATIVE), str(Performative.OBJECTIVE))
+            msg.body = json.dumps(
+                {
+                    "beliefs": world.mode.initial_beliefs(world, troop),
+                    "perception": wire_perception(world.perception(troop.name)),
+                }
+            )
+            await behaviour.send(msg)
+        self.match_init = time.time()
+        self.add_behaviour(self.TickBehaviour(period=self.rules.dt))
+        logger.success(
+            "Manager: match started ({} seconds, {} ticks per second)".format(
+                self.rules.match_time, self.rules.tick_rate
+            )
+        )
+
+    # ------------------------------------------------------------------ minds (web viewer)
+
+    class InspectionBehaviour(CyclicBehaviour):
+        async def run(self):
+            msg = await self.receive(timeout=LONG_RECEIVE_WAIT)
+            if msg is not None:
+                self.agent.handle_inspection(msg)
+
+    def handle_inspection(self, msg):
+        pending = self._inspections.get(msg.thread)
+        if pending is None:
+            return  # too late: nobody waits for it
+        troop, future = pending
+        if not sent_by(msg, troop) or future.done():
+            return
+        content = parse_body(msg, "troop")
+        if content is not None:
+            future.set_result(content)
+
+    async def inspect_troop(self, name, since=0, plans=True):
+        """The BDI state of a troop (local name), asked to the troop. Returns (status, data)."""
+        world = self.world
+        if world is None or not world.started:
+            return 409, {"error": "the match has not started"}
+        troop = next((t for t in world.troops.values() if t.local == name), None)
+        if troop is None:
+            return 404, {"error": "no troop called {}".format(name)}
+        last = self._minds.get(troop.name)
+        if not troop.alive or self.game_finished:
+            if last is None:
+                return 410, {"error": "{} is not playing".format(name)}
+            return 200, dict(last, stale=True, alive=troop.alive)
+        thread = uuid.uuid4().hex
+        future = asyncio.get_running_loop().create_future()
+        self._inspections[thread] = (troop.name, future)
+        try:
+            msg = Message(to=troop.name, thread=thread)
+            msg.set_metadata(str(Performative.PERFORMATIVE), str(Performative.INSPECT))
+            msg.body = json.dumps({"since": int(since), "plans": bool(plans)})
+            await self.send(msg)
+            data = await asyncio.wait_for(future, timeout=3.0)
+        except asyncio.TimeoutError:
+            if last is None:
+                return 504, {"error": "{} does not answer".format(name)}
+            return 200, dict(last, stale=True, alive=troop.alive)
+        finally:
+            self._inspections.pop(thread, None)
+        self._minds[troop.name] = dict(data, trace=[])
+        return 200, dict(data, alive=True)
+
+    # ------------------------------------------------------------------ commands
+
+    class CommandBehaviour(CyclicBehaviour):
+        async def run(self):
+            msg = await self.receive(timeout=LONG_RECEIVE_WAIT)
+            if msg is not None:
+                self.agent.handle_command(msg)
+
+    def handle_command(self, msg):
+        """Apply a troop's command to the world. Returns the world's answer (or None)."""
+        content = parse_body(msg, "cmd")
+        if content is None:
+            return None
+        name = bare(msg.sender)
+        if name not in self.world.troops:
+            logger.warning("Ignoring a command from {}, not a troop of this game".format(name))
+            return None
+        cmd = content["cmd"]
+        world = self.world
+        try:
+            if cmd == "goto":
+                return world.goto(name, *_point(content))
+            if cmd == "stop":
+                return world.stop(name)
+            if cmd == "look_at":
+                return world.look_at(name, *_point(content))
+            if cmd == "turn":
+                return world.turn(name, _finite(content["angle"]))
+            if cmd == "shoot":
+                return world.shoot(name, int(content["shots"]), *_point(content))
+            if cmd == "drop":
+                return world.drop_packs(name)
+        except (KeyError, TypeError, ValueError):
+            logger.warning("Ignoring a bad command from {}: {}".format(name, content))
+            return None
+        logger.warning("Ignoring an unknown command from {}: {}".format(name, cmd))
+        return None
+
+    # ------------------------------------------------------------------ the tick
+
+    class TickBehaviour(PeriodicBehaviour):
+        async def run(self):
+            await self.agent.tick(self)
+
+    async def tick(self, behaviour):
+        world = self.world
+        if self.game_finished:
+            return
+        started = time.perf_counter()
+        events = world.step()
+        if world.perception_due() or world.finished:
+            await self.send_perceptions(behaviour)
+        elapsed = time.perf_counter() - started
+        self.ticks += 1
+        self.tick_seconds += elapsed
+        self.tick_max = max(self.tick_max, elapsed)
+        self.send_frame()
+        self.record_frame(events, force=world.finished)
+        if world.finished:
+            await self.inform_game_finished(winner_name(world.result["winner"]), behaviour)
+
+    async def send_perceptions(self, behaviour):
+        for troop in self.world.troops.values():
+            if not troop.alive and not troop.pending:
+                continue  # dead troops get one last perception (with their death)
+            msg = Message(to=troop.name)
+            msg.set_metadata(str(Performative.PERFORMATIVE), str(Performative.PERCEPTION))
+            perception = wire_perception(self.world.perception(troop.name))
+            msg.body = json.dumps(perception, separators=(",", ":"))
+            await behaviour.send(msg)
+            self.perceptions_sent += 1
+
+    def send_frame(self, force=False):
+        server = self.render_server
+        if server is None or not server.get_connections():
+            return
+        now = time.monotonic()
+        if not force and now - self._last_frame < self.fps:
+            return
+        self._last_frame = now
+        msg = render_message(self.world.snapshot())
+        for task in server.get_connections():
+            if server.is_ready(task):
+                server.send_msg_to_render_engine(task, TCP.AGL, msg)
+
+    # ------------------------------------------------------------------ replay and web
+
+    def open_replay(self):
+        head = replay.header(self.world, self.map_name)
+        if self.web_viewer is not None:
+            self.web_viewer.set_header(head)
+        if self.replay_path:
+            try:
+                self.replay = replay.ReplayWriter(self.replay_path, head)
+                logger.success("Manager: recording the match in {}".format(self.replay_path))
+            except OSError as e:
+                logger.error("Manager: cannot write the replay {}: {}".format(self.replay_path, e))
+
+    def set_troop_speed(self, factor):
+        """Make the troops walk ``factor`` times faster (from the web viewer)."""
+        if self.world is None:
+            raise ValueError("no match yet")
+        factor = self.world.set_speed_factor(factor)
+        logger.info("Manager: the troops walk at {}x".format(factor))
+        return factor
+
+    def record_frame(self, events, force=False):
+        """Record a frame (replay and web viewer) every ``perception_every`` ticks."""
+        if self.replay is None and self.web_viewer is None:
+            return
+        self._viewer_events.extend(e for e in events if e.kind in replay.VIEWER_EVENTS)
+        if not force and self.world.tick % self.rules.perception_every:
+            return
+        data = replay.frame(self.world.snapshot(), self._viewer_events)
+        self._viewer_events = []
+        if self.replay is not None:
+            self.replay.write_frame(data)
+        if self.web_viewer is not None:
+            self.web_viewer.publish(data)
+
+    def close_replay(self):
+        result = self.world.result if self.world is not None else None
+        if self.replay is not None:
+            self.replay.close(result)
+            logger.success(
+                "Manager: replay saved in {} ({} frames)".format(
+                    self.replay_path, self.replay.frames
+                )
+            )
+            self.replay = None
+        viewer = self.web_viewer
+        if (
+            viewer is not None
+            and viewer.result is None
+            and self.world is not None
+            and self.world.started
+        ):
+            viewer.finish(result)
+
+    # ------------------------------------------------------------------ the end
 
     async def inform_game_finished(self, winner_team, behaviour):
         if self.game_finished:
-            # Several behaviours (timeout, all allied dead, flag returned) may end the game.
             return
         self.game_finished = True
+        if self.world is not None and not self.world.finished:
+            self.world.finish(None, "stopped")
 
-        for agent in self.agents.values():
+        for troop in self.agents.values():
             msg = Message()
             msg.set_metadata(str(Performative.PERFORMATIVE), str(Performative.GAME))
             msg.body = "GAME FINISHED!! Winner Team: " + str(winner_team)
-            msg.to = agent.jid
+            msg.to = troop.name
             await behaviour.send(msg)
+        logger.success("\n\nManager:  GAME FINISHED!! Winner Team: {}\n".format(winner_team))
         if self.render_server is not None:
             await self.render_server.broadcast(TCP.COM, Msg.QUIT)
 
         self.print_statistics(winner_team)
-
+        self.write_results()
+        self.close_replay()
         await self.stop()
 
     def print_statistics(self, winner_team):
+        world = self.world
+        stats = world.stats
+        stats.match_duration = world.time
+        wall = time.time() - self.match_init if self.match_init else 0.0
+        logger.info("Match took {} seconds".format(stats.match_duration))
+        if self.ticks:
+            logger.info(
+                "Manager load: {} ticks ({:.1f} game s in {:.1f} s), {:.3f} ms per tick "
+                "(max {:.1f} ms), {} perceptions ({:.0f}/s)".format(
+                    self.ticks, world.time, wall,
+                    1000 * self.tick_seconds / self.ticks, 1000 * self.tick_max,
+                    self.perceptions_sent, self.perceptions_sent / (wall or 1.0),
+                )
+            )  # fmt: skip
 
-        allied_alive_players = 0
-        axis_alive_players = 0
-        allied_health = 0
-        axis_health = 0
-
-        # match_init is 0 if the game ended before every troop joined.
-        self.game_statistic.match_duration = (
-            time.time() - self.match_init if self.match_init else 0.0
-        )
-        logger.info("Match took {} seconds".format(self.game_statistic.match_duration))
-
-        for agent in self.agents.values():
-            if agent.team == TEAM_ALLIED:
-                allied_health += agent.health
-                if agent.health > 0:
-                    allied_alive_players = allied_alive_players + 1
-            else:
-                axis_health += agent.health
-                if agent.health > 0:
-                    axis_alive_players = axis_alive_players + 1
-
-        self.game_statistic.calculate_data(
-            allied_alive_players, axis_alive_players, allied_health, axis_health
-        )
-
+        alive = {TEAM_ALLIED: 0, TEAM_AXIS: 0}
+        health = {TEAM_ALLIED: 0, TEAM_AXIS: 0}
+        for troop in world.troops.values():
+            team = TEAM_ALLIED if troop.team == TEAM_ALLIED else TEAM_AXIS
+            health[team] += troop.health
+            if troop.alive:
+                alive[team] += 1
+        stats.calculate_data(alive[TEAM_ALLIED], alive[TEAM_AXIS], health[TEAM_ALLIED],
+                             health[TEAM_AXIS])  # fmt: skip
         try:
             folder = os.path.dirname(self.stats_file)
             if folder:
                 os.makedirs(folder, exist_ok=True)
             with open(self.stats_file, "w") as fw:
-                fw.write(self.game_statistic.dumps(winner_team))
-            logger.success(
-                "Statistics written to {}".format(os.path.abspath(self.stats_file))
-            )
+                fw.write(stats.dumps(winner_team))
+            logger.success("Statistics written to {}".format(os.path.abspath(self.stats_file)))
         except Exception as e:
             logger.exception("COULD NOT WRITE STATISTICS TO FILE: {}".format(e))
+
+    def write_results(self):
+        if not self.results_file or self.world is None:
+            return
+        try:
+            folder = os.path.dirname(self.results_file)
+            if folder:
+                os.makedirs(folder, exist_ok=True)
+            with open(self.results_file, "w") as f:
+                json.dump(match_results(self.world, self.map_name), f, indent=1)
+            logger.success("Results written to {}".format(os.path.abspath(self.results_file)))
+        except (OSError, TypeError, ValueError) as e:
+            logger.error("Could not write the results to {}: {}".format(self.results_file, e))
+
+
+def _finite(value):
+    value = float(value)
+    if value != value or value in (float("inf"), float("-inf")):
+        raise ValueError("not a finite number")
+    return value
+
+
+def _point(content):
+    return _finite(content["x"]), _finite(content.get("y", 0)), _finite(content["z"])

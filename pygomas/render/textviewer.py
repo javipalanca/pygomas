@@ -41,7 +41,7 @@ def agl_parse(data):
     agent_data = agl[:separator]
     din_data = agl[separator:]
     f.write("AGENT_DATA: {}\n".format(agent_data))
-    for i in range(nagents):
+    for _ in range(nagents):
         agents[agent_data[0]] = {
             "type": agent_data[1],
             "team": agent_data[2],
@@ -60,7 +60,7 @@ def agl_parse(data):
     f.write("NDIN = %s\n" % (str(ndin)))
     din_data = din_data[1:]
     dins = {}
-    for din in range(ndin):
+    for _ in range(ndin):
         dins[din_data[0]] = {
             "type": din_data[1],
             "posx": int(float(din_data[2].strip("(,)"))),
@@ -105,7 +105,7 @@ def draw():
 
         curses.init_pair(2, curses.COLOR_BLACK, curses.COLOR_YELLOW)
         # PACKS
-        for k, v in list(dins.items()):
+        for v in list(dins.values()):
             #  Type
             if v["type"] == "1001":
                 c = "M"
@@ -175,8 +175,6 @@ def draw():
                 else:
                     # stats_axis += " | %s %s --- --- " % (c, k)
                     stats_axis.append(f" | {c} {k.ljust(4)} --- --- ")
-        blank = " " * 81
-        # stdscr.addstr(33, 1, blank)
         row = 33
         for _agents in chunks(stats_allied, 4):
             line = "".join(_agents)
