@@ -345,3 +345,35 @@ details.plan pre { margin: 0; padding: 8px 10px 10px; color: #cfd6e0; white-spac
 .trace li.fail .k, .trace li.fail .x { color: var(--bad); }
 .trace li.done .k { color: #46c98a; }
 .trace li.belief .k { color: #c3cad4; }
+
+/* ---------------------------------------------------------------- 3D view */
+canvas.hidden, .board3d.hidden { display: none; }
+.board3d {
+  position: absolute; inset: 16px; overflow: hidden; border-radius: var(--radius);
+  box-shadow: 0 0 0 1px rgba(255,255,255,.05), 0 18px 50px rgba(0,0,0,.55); background: #9fb0bd;
+}
+.board3d canvas { position: absolute; inset: 0; border-radius: 0; box-shadow: none; touch-action: none; }
+.labels3d { position: absolute; inset: 0; pointer-events: none; }
+.zoom-controls .only3d { display: none; }
+.zoom-controls.is3d .only3d { display: inline-block; }
+.zoom-controls.is3d .only2d { display: none; }
+.zoom-controls.is3d .when-zoomed { display: inline-block; }
+.zoom-controls .view-toggle { width: auto; padding: 0 10px; font-size: 12px; font-weight: 800; letter-spacing: .04em; }
+.zoom-controls #quality-3d { width: auto; padding: 0 8px; font-size: 11px; font-weight: 700; }
+.zoom-controls button.busy { opacity: .55; cursor: progress; }
+
+.l3d {
+  display: flex; flex-direction: column; align-items: center; gap: 2px; transform: translateY(-4px);
+  font: 700 10.5px/1.1 Inter, system-ui, sans-serif; color: #fff; white-space: nowrap;
+  text-shadow: 0 1px 2px rgba(0,0,0,.9), 0 0 6px rgba(0,0,0,.6);
+}
+.l3d .n { padding: 1px 5px; border-radius: 4px; background: rgba(10,14,20,.45); }
+.l3d.allied .n { box-shadow: inset 2px 0 0 #ef5b4c; }
+.l3d.axis .n { box-shadow: inset 2px 0 0 #4f8ff7; }
+.l3d.sel .n { background: rgba(242,184,75,.9); color: #1b1407; text-shadow: none; }
+.l3d .hb { width: 30px; height: 4px; border-radius: 2px; background: rgba(0,0,0,.6); overflow: hidden;
+  box-shadow: 0 0 0 1px rgba(0,0,0,.5); }
+.l3d .hb i { display: block; height: 100%; width: 100%; }
+.l3d.nonames .n, .l3d.nobars .hb { display: none; }
+.dmg3d { font: 800 14px Inter, system-ui, sans-serif; color: #ff6b5e; pointer-events: none;
+  text-shadow: 0 1px 2px #000, 0 0 4px rgba(0,0,0,.8); }

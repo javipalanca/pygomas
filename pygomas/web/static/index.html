@@ -6,6 +6,13 @@
 <title>pyGOMAS</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><circle cx='16' cy='16' r='11' fill='none' stroke='%23f2b84b' stroke-width='3'/><path d='M16 2v8M16 22v8M2 16h8M22 16h8' stroke='%23f2b84b' stroke-width='3'/></svg>">
 <link rel="stylesheet" href="/static/viewer.css">
+<!-- three.js for the 3D view, from a CDN: loaded only when the 3D view is opened -->
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.187.0/examples/jsm/"
+} }
+</script>
 </head>
 <body>
 <header>
@@ -40,12 +47,15 @@
 <main>
   <section class="board" id="board-wrap">
     <canvas id="board" aria-label="Battlefield"></canvas>
+    <div id="board3d" class="board3d hidden" aria-label="Battlefield in 3D"></div>
     <div id="zoom-controls" class="zoom-controls" aria-label="Zoom">
-      <button id="zoom-in" title="Zoom in (wheel, +)">+</button>
-      <button id="zoom-out" title="Zoom out (wheel, -)">−</button>
-      <button id="zoom-reset" class="when-zoomed" title="Whole map (double click, 0)">⤢</button>
+      <button id="view-3d" class="view-toggle" title="Switch between the 2D map and the 3D view (V)">3D</button>
+      <button id="quality-3d" class="only3d" title="Graphics quality: high (ambient occlusion, soft shadows) or low">HQ</button>
+      <button id="zoom-in" class="only2d" title="Zoom in (wheel, +)">+</button>
+      <button id="zoom-out" class="only2d" title="Zoom out (wheel, -)">−</button>
+      <button id="zoom-reset" class="when-zoomed" title="Whole map (double click on the ground, 0)">⤢</button>
       <button id="zoom-follow" title="Follow the selected troop (F)">◎</button>
-      <span id="zoom-level"></span>
+      <span id="zoom-level" class="only2d"></span>
     </div>
     <div id="banner" class="banner hidden"></div>
     <div id="loading" class="loading">Loading…</div>

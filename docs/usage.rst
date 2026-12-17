@@ -537,6 +537,34 @@ of its XMPP server.
    where it is to its goal, and the panel says how far it still has to go. The *All routes*
    switch shows the routes of every troop. Routes are also recorded in replays.
 
+   **The 3D view.** The *3D* button (or ``V``) shows the same match in 3D, with sunlight and
+   shadows, and back to the map with *2D*. Drag to turn the camera, drag with the right
+   button to move it, and use the wheel to get closer. Click a troop to select it (its mind
+   shows as in 2D), double click it to follow it, and double click the ground (or ⤢, or
+   ``0``) to see the whole map again. Names show when the camera is close, health bars a bit
+   further, and both always for the selected troop. *HQ* / *LQ* switches the graphics
+   quality: use *LQ* on slow computers or with many troops. The 3D view needs WebGL and
+   internet access: three.js comes from a CDN (jsDelivr) the first time the view opens.
+
+   The troops are built from simple shapes. To use your own models, put glTF files
+   (``.glb``) in ``pygomas/assets/models/`` and name them in its ``manifest.json``:
+
+   ::
+
+       {
+         "troops": {"allied": "soldier_allied.glb", "axis": "soldier_axis.glb"},
+         "height": 0.9,
+         "yaw": 90,
+         "clips": {"idle": "Idle", "walk": "Walk|Run", "death": "Death"}
+       }
+
+   ``troops.default`` is used for a team with no model of its own. ``height`` is the height
+   of a troop in map cells, ``yaw`` the turn (in degrees) that makes the model look along
+   +X (glTF models usually look along +Z), and ``clips`` the names (regular expressions) of
+   the animations to play while still, walking and dying (by default, the first animation
+   whose name contains idle, walk or run, and death or die). Models from Unity can be
+   exported to glTF with Unity's glTFast package, or converted from FBX with FBX2glTF.
+
    To watch a recorded match (``pygomas manager --replay match.replay.gz``):
 
    ::
