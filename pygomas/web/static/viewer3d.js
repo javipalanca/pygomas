@@ -591,7 +591,7 @@ export function create(ctx) {
   const packMeshes = new Map();
   const medGeo = new RoundedBoxGeometry(U * 0.42, U * 0.3, U * 0.32, 2, U * 0.04);
   const crossTex = canvasTexture(128, (c, s) => {
-    c.fillStyle = "#f4f2ee"; c.fillRect(0, 0, s, s);
+    c.fillStyle = "#d9d6cf"; c.fillRect(0, 0, s, s);
     c.fillStyle = "#d42020"; c.fillRect(s * 0.4, s * 0.18, s * 0.2, s * 0.64); c.fillRect(s * 0.18, s * 0.4, s * 0.64, s * 0.2);
   });
   const medMat = new THREE.MeshStandardMaterial({ map: crossTex, roughness: 0.45 });
@@ -870,7 +870,7 @@ export function create(ctx) {
     });
   };
   composer.addPass(gtao);
-  const bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), 0.35, 0.4, 2.2);  // only what is brighter than the sky: shots
+  const bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), 0.35, 0.4, 3.2);  // only what is brighter than the sky: shots
   composer.addPass(bloom);
   composer.addPass(new OutputPass());
 
