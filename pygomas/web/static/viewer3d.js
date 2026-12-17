@@ -4,7 +4,8 @@
 // Units: one scene unit is one map unit; a cell of the map (a wall block) is `U` units.
 // The troops face +X in their own space; their heading turns them around Y.
 //
-// Models: if /assets/models/manifest.json exists, troops are loaded from glTF (.glb) files
+// Models: if /models/manifest.json (pygomas manager --models DIR) or /assets/models/manifest.json
+// exists, troops and packs are loaded from glTF (.glb) files
 // (see "The 3D view" in docs/usage.rst); otherwise they are built here from simple shapes.
 
 import * as THREE from "three";
@@ -470,7 +471,7 @@ export function create(ctx) {
     root.add(body);
     const t = { root, body, cls, phase: hashOf(a.name) * 6, lastX: a.position[0], lastZ: a.position[2],
                 yaw: Math.atan2(a.heading[2], a.heading[0]), moving: 0, fall: 0, mixer: null };
-    const gltf = models && models[a.team];
+    const gltf = models && models.troops[`${a.team}${cls}`];
     if (gltf) {
       const m = SkeletonUtils.clone(gltf.scene);
       m.scale.setScalar(gltf.scale);
@@ -482,6 +483,10 @@ export function create(ctx) {
       for (const [k, clip] of Object.entries(gltf.clips)) if (clip) t.actions[k] = t.mixer.clipAction(clip);
       if (t.actions.death) { t.actions.death.setLoop(THREE.LoopOnce); t.actions.death.clampWhenFinished = true; }
       t.current = null;
+      t.offset = hashOf(a.name + "anim");  // not every troop in step
+      const disc = new THREE.Mesh(teamDiscGeo, teamDiscMat(a.team));  // who is who, from far away
+      disc.rotation.x = -Math.PI / 2; disc.position.y = 0.07;
+      root.add(disc);
     } else {
       const parts = partsOf(a.team, cls);
       const mat = troopMat(a.team);
@@ -510,6 +515,10 @@ export function create(ctx) {
     return t;
   }
   const blobGeo = new THREE.CircleGeometry(U * 0.3, 20);
+  const teamDiscGeo = new THREE.RingGeometry(U * 0.26, U * 0.3, 32);
+  const discMats = {};
+  const teamDiscMat = (team) => discMats[team] ||= new THREE.MeshBasicMaterial({
+    color: new THREE.Color(ACCENT[team] || 0xffffff).multiplyScalar(1.6), toneMapped: false, transparent: true, opacity: 0.5, depthWrite: false });
   const blobMat = new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.32, depthWrite: false,
     map: glowTexture() });
 
@@ -536,13 +545,19 @@ export function create(ctx) {
     t.body.rotation.y = -t.yaw;
 
     if (t.mixer) {
-      const want = !alive ? "death" : t.moving > 0.5 ? "walk" : "idle";
-      if (want !== t.current && t.actions[want]) {
+      const firing = state.time - (t.shot ?? -9) < 0.6;
+      let want = !alive ? "death" : t.moving > 0.5 ? (speed > U * 2.2 && t.actions.run ? "run" : "walk")
+                 : firing && t.actions.fire ? "fire" : "idle";
+      if (!t.actions[want]) want = t.actions.idle ? "idle" : null;
+      if (want && want !== t.current) {
         const next = t.actions[want].reset().play();
-        if (t.current && t.actions[t.current]) t.actions[t.current].crossFadeTo(next, 0.25, false);
+        if (want !== "death") next.time = t.offset * next.getClip().duration;
+        if (t.current && t.actions[t.current]) t.actions[t.current].crossFadeTo(next, want === "death" ? 0.1 : 0.25, false);
         t.current = want;
       }
-      if (t.actions.walk) t.actions.walk.timeScale = THREE.MathUtils.clamp(speed / (U * 1.2), 0.6, 2.5);
+      for (const k of ["walk", "run"]) {  // feet in step with the ground
+        if (t.actions[k]) t.actions[k].timeScale = THREE.MathUtils.clamp(speed / (U * (k === "run" ? 2.6 : 1.3)), 0.5, 3);
+      }
       t.mixer.update(dt);
       if (!alive && !t.actions.death) t.fall = Math.min(1, t.fall + dt * 2.2);
     } else {
@@ -606,13 +621,21 @@ export function create(ctx) {
 
   function makePack(p) {
     const g = new THREE.Group();
-    const mesh = new THREE.Mesh(medGeo, p.type === PACK_MEDIC ? medMat : ammoMat);
-    mesh.castShadow = true;
+    const model = models && models.packs[p.type === PACK_MEDIC ? "medic" : "ammo"];
+    let mesh;
+    if (model) {
+      mesh = model.scene.clone();
+      mesh.scale.setScalar(model.scale);
+    } else {
+      mesh = new THREE.Mesh(medGeo, p.type === PACK_MEDIC ? medMat : ammoMat);
+      mesh.castShadow = true;
+    }
     const glow = new THREE.Sprite(packGlow.clone());
     glow.material.color = new THREE.Color(p.type === PACK_MEDIC ? 0xff8080 : 0xfff0a0);
     glow.scale.setScalar(U * 0.8);
     g.add(mesh, glow);
     g.userData.mesh = mesh;
+    g.userData.lift = model ? 0.08 : 0.25;  // a model stands on its bottom; the box is centred
     scene.add(g);
     return g;
   }
@@ -776,6 +799,8 @@ export function create(ctx) {
         case "flash": {
           const a = agents.get(f.from);
           if (!a) break;
+          const shooter = troops.get(f.from);
+          if (shooter) shooter.shot = f.t0;
           const ang = Math.atan2(a.heading[2], a.heading[0]);
           const x = a.position[0] + Math.cos(ang) * U * 0.6, z = a.position[2] + Math.sin(ang) * U * 0.6;
           const s = pool("flash", makeSprite(glowTex));
@@ -961,42 +986,95 @@ export function create(ctx) {
   }
 
   // ---- models from glTF files (optional)
+  // manifest.json: which glTF file each troop uses, by class and team (see "The 3D view" in
+  // docs/usage.rst). Files given with `pygomas manager --models DIR` (served at /models/) win
+  // over the ones of the package (/assets/models/).
   async function loadModels() {
-    let manifest;
-    try {
-      const r = await fetch("/assets/models/manifest.json");
-      if (!r.ok) return;
-      manifest = await r.json();
-    } catch { return; }
-    const loader = new GLTFLoader();
-    const out = {};
-    for (const [team, key] of [[100, "allied"], [200, "axis"]]) {
-      const file = manifest.troops && (manifest.troops[key] || manifest.troops.default);
-      if (!file) continue;
+    let manifest = null, base = null;
+    for (const dir of ["/models/", "/assets/models/"]) {
       try {
-        const gltf = await loader.loadAsync("/assets/models/" + file);
+        const r = await fetch(dir + "manifest.json");
+        if (!r.ok) continue;
+        manifest = await r.json();
+        base = dir;
+        break;
+      } catch { /* try the next one */ }
+    }
+    if (!manifest) return;
+    const loader = new GLTFLoader();
+    const files = new Map();  // file -> its prepared model
+    const names = manifest.clips || {};
+    const pick = (spec) => (typeof spec === "string" ? spec : null);
+    const raw = new Map();  // file -> the loaded glTF (once, whatever the teams that use it)
+    const fetchModel = (file) => raw.get(file) || raw.set(file, loader.loadAsync(base + file)).get(file);
+    async function load(file, team) {
+      const key = `${file}|${team}`;
+      if (files.has(key)) return files.get(key);
+      const promise = fetchModel(file).then((loaded) => {
+        const gltf = { scene: SkeletonUtils.clone(loaded.scene), animations: loaded.animations };
         const box = new THREE.Box3().setFromObject(gltf.scene);
-        const height = box.max.y - box.min.y || 1;
-        const find = (re) => gltf.animations.find((c) => re.test(c.name)) || null;
-        const clips = manifest.clips || {};
-        out[team] = {
+        const height = box.max.y > 0 ? box.max.y : box.max.y - box.min.y || 1;  // feet at y = 0
+        const tint = manifest.tint && manifest.tint[team === 100 ? "allied" : "axis"];
+        if (tint) {  // the team colour over the textures of the model
+          const c = new THREE.Color(tint);
+          gltf.scene.traverse((o) => {
+            if (!o.isMesh || (manifest.untinted || []).some((n) => o.name.includes(n))) return;
+            o.material = o.material.clone();
+            o.material.color.multiply(c);
+          });
+        }
+        const find = (wanted, fallback) => {
+          const re = wanted ? new RegExp(wanted) : fallback;
+          return gltf.animations.find((c) => re.test(c.name)) || null;
+        };
+        return {
           scene: gltf.scene, scale: (manifest.height || 0.9) * U / height,
           yaw: THREE.MathUtils.degToRad(manifest.yaw ?? 90),  // glTF models usually face +Z; ours face +X
           clips: {
-            idle: clips.idle ? find(new RegExp(clips.idle)) : find(/idle|stand/i),
-            walk: clips.walk ? find(new RegExp(clips.walk)) : find(/walk|run/i),
-            death: clips.death ? find(new RegExp(clips.death)) : find(/death|die|dead/i),
+            idle: find(names.idle, /idle|stand/i),
+            walk: find(names.walk, /walk/i) || find(null, /run/i),
+            run: find(names.run, /run/i),
+            fire: find(names.fire, /fir|shoot|aim/i),
+            death: find(names.death, /death|die|dead/i),
           },
         };
-      } catch (err) {
-        console.warn(`pyGOMAS 3D: cannot load ${file}`, err);
+      });
+      files.set(key, promise);
+      return promise;
+    }
+    const troopsSpec = manifest.troops || {};
+    const fileFor = (team, cls) => {
+      const side = team === 100 ? "allied" : "axis";
+      const byClass = troopsSpec[cls];
+      if (byClass && typeof byClass === "object") return byClass[side] || byClass.default || null;
+      return pick(byClass) || pick(troopsSpec[side]) || pick(troopsSpec.default);
+    };
+    const out = { troops: {}, packs: {} };
+    try {
+      const jobs = [];  // all at once
+      for (const team of [100, 200]) {
+        for (const cls of ["soldier", "medic", "fieldops"]) {
+          const file = fileFor(team, cls);
+          if (file) jobs.push(load(file, team).then((m) => { out.troops[`${team}${cls}`] = m; }));
+        }
       }
+      for (const [kind, file] of Object.entries(manifest.packs || {})) {
+        jobs.push(loader.loadAsync(base + file).then((gltf) => {
+          const size = new THREE.Box3().setFromObject(gltf.scene).getSize(new THREE.Vector3());
+          gltf.scene.traverse((o) => { if (o.isMesh) o.castShadow = true; });
+          out.packs[kind] = { scene: gltf.scene, scale: (manifest.pack_size || 0.5) * U / Math.max(size.x, size.z, 1e-6) };
+        }));
+      }
+      await Promise.all(jobs);
+    } catch (err) {
+      console.warn("pyGOMAS 3D: cannot load the models", err);
+      return;
     }
-    if (Object.keys(out).length) {
-      models = out;
-      for (const t of troops.values()) scene.remove(t.root);  // build them again with the models
-      troops.clear();
-    }
+    models = out;
+    for (const t of troops.values()) scene.remove(t.root);  // build them again with the models
+    troops.clear();
+    for (const g of packMeshes.values()) scene.remove(g);
+    packMeshes.clear();
   }
   loadModels();
 
@@ -1031,7 +1109,7 @@ export function create(ctx) {
       if (p.type === PACK_FLAG) continue;
       live.add(p.id);
       const g = packMeshes.get(p.id) || packMeshes.set(p.id, makePack(p)).get(p.id);
-      g.position.set(p.position[0], U * (0.25 + Math.sin(now * 2.5 + p.id) * 0.04), p.position[2]);
+      g.position.set(p.position[0], U * (g.userData.lift + Math.sin(now * 2.5 + p.id) * 0.04), p.position[2]);
       g.userData.mesh.rotation.y = now * 0.8 + p.id;
     }
     for (const [id, g] of packMeshes) if (!live.has(id)) { scene.remove(g); packMeshes.delete(id); }
@@ -1075,6 +1153,6 @@ export function create(ctx) {
     quality: () => settings.quality,
     setQuality(q) { settings.quality = q; localStorage.setItem("pygomas3d.quality", q); applyQuality(); },
     focusSelected() { followed = null; },
-    _debug: { camera, controls, scene },
+    _debug: { camera, controls, scene, models: () => models },
   };
 }

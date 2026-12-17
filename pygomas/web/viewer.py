@@ -34,7 +34,7 @@ def _dumps(obj):
 
 
 class WebViewer:
-    def __init__(self, host=DEFAULT_HOST, port=DEFAULT_PORT):
+    def __init__(self, host=DEFAULT_HOST, port=DEFAULT_PORT, models=None):
         self.host = host
         self.port = port
         self.header = None
@@ -60,10 +60,14 @@ class WebViewer:
                 web.static("/assets", ASSETS),
             ]
         )
+        # 3D models (glTF) of the 3D view, from a directory of the user: /models/manifest.json
+        self.models = os.path.abspath(models) if models else None
+        if self.models:
+            self.app.add_routes([web.static("/models", self.models)])
 
     @classmethod
-    def from_replay(cls, path, host=DEFAULT_HOST, port=DEFAULT_PORT):
-        viewer = cls(host, port)
+    def from_replay(cls, path, host=DEFAULT_HOST, port=DEFAULT_PORT, models=None):
+        viewer = cls(host, port, models=models)
         viewer.replay_path = os.path.abspath(path)
         return viewer
 

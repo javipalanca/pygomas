@@ -61,9 +61,9 @@ New:
 * Zoom in the web viewer: mouse wheel, drag, double click, and following a troop.
 * 3D view in the web viewer (*3D* button or ``V``): the same match in 3D with three.js (from
   a CDN), with sunlight, shadows, ambient occlusion, tracers and muzzle flashes, an orbit
-  camera that can follow a troop, and the same selection and mind panel as in 2D. Troops can
-  be glTF models (``pygomas/assets/models/manifest.json``); otherwise they are built from
-  simple shapes.
+  camera that can follow a troop, and the same selection and mind panel as in 2D. Troops and
+  packs can be animated glTF models (``pygomas manager --models DIR`` or ``pygomas replay
+  --models DIR``, with a ``manifest.json``); otherwise they are built from simple shapes.
 * Big games are faster: the field of view travels as compact lists with rounded numbers
   (perceptions are several times smaller), slixmpp escapes the text of messages with
   ``str.replace`` instead of character by character (``pygomas.xmpp_speedups``), and the

@@ -105,13 +105,41 @@ async def test_web_viewer_serves_a_replay(tmp_path):
                 lines = (await r.text()).splitlines()  # inflated by aiohttp
                 assert json.loads(lines[0])["format"] == replay.FORMAT
                 assert json.loads(lines[-1])["result"]["winner"] == TEAM_ALLIED
-            for asset in ("static/viewer.js", "static/viewer.css", "assets/wall2.png"):
+            for asset in ("static/viewer.js", "static/viewer.css", "static/viewer3d.js", "assets/wall2.png",
+                          "assets/models/manifest.json"):
                 async with session.get(viewer.url + asset) as r:
                     assert r.status == 200, asset
             async with session.get(viewer.url + "static/../../manager.py") as r:
                 assert r.status in (403, 404)
     finally:
         await viewer.stop()
+
+
+async def test_web_viewer_serves_the_models_of_the_user(tmp_path):
+    models = tmp_path / "models"
+    models.mkdir()
+    (models / "manifest.json").write_text('{"troops": {"default": "soldier.glb"}}')
+    (models / "soldier.glb").write_bytes(b"glTF")
+    viewer = WebViewer(port=0, models=str(models))
+    await viewer.start()
+    try:
+        async with aiohttp.ClientSession() as session:
+            async with session.get(viewer.url + "models/manifest.json") as r:
+                assert (await r.json())["troops"]["default"] == "soldier.glb"
+            async with session.get(viewer.url + "models/soldier.glb") as r:
+                assert r.status == 200
+            async with session.get(viewer.url + "models/../manifest.json") as r:
+                assert r.status in (403, 404)
+    finally:
+        await viewer.stop()
+    plain = WebViewer(port=0)  # no models of the user: /models/ does not exist
+    await plain.start()
+    try:
+        async with aiohttp.ClientSession() as session:
+            async with session.get(plain.url + "models/manifest.json") as r:
+                assert r.status == 404
+    finally:
+        await plain.stop()
 
 
 async def test_web_viewer_live(tmp_path):
