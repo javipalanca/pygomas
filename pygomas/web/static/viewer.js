@@ -33,6 +33,8 @@ let scale = 1;        // pixels per map unit (the whole map fits the board)
 const view = { zoom: 1, x: 0, z: 0, follow: false };
 let backgroundView = "";  // the view the background was drawn for
 const MAX_ZOOM = 8;
+// the 3D view (viewer3d.js, three.js from a CDN), loaded the first time it is opened
+const view3d = { on: false, api: null, loading: null };
 
 // ---------------------------------------------------------------- assets
 
@@ -822,7 +824,7 @@ function tick(nowMs) {
   catchUp();
   const world = sample(state.time);
   state.world = world;
-  draw(world, now);
+  if (view3d.on && view3d.api) view3d.api.render(world, now); else draw(world, now);
   $("loading").classList.add("hidden");
   $("clock").textContent = clock(world.t);
   if (now - lastPanel > 0.2) {
@@ -1068,6 +1070,12 @@ function setupZoom() {
   });
   document.addEventListener("keydown", (e) => {
     if (e.target.tagName === "INPUT") return;
+    if (e.key === "v") { toggle3d(); return; }
+    if (view3d.on) {
+      if (e.key === "0") view3d.api?.resetCamera();
+      else if (e.key === "f" && state.selected) view3d.api && (view.follow = !view.follow);
+      return;
+    }
     const [w, h] = state.header ? state.header.map.size : [0, 0];
     const cx = view.x + w / view.zoom / 2, cz = view.z + h / view.zoom / 2;
     if (e.key === "+" || e.key === "=") zoomAt(1.25, cx, cz);
@@ -1077,14 +1085,59 @@ function setupZoom() {
   });
   $("zoom-in").onclick = () => { const [w, h] = state.header.map.size; zoomAt(1.5, view.x + w / view.zoom / 2, view.z + h / view.zoom / 2); };
   $("zoom-out").onclick = () => { const [w, h] = state.header.map.size; zoomAt(1 / 1.5, view.x + w / view.zoom / 2, view.z + h / view.zoom / 2); };
-  $("zoom-reset").onclick = resetZoom;
+  $("zoom-reset").onclick = () => (view3d.on ? view3d.api?.resetCamera() : resetZoom());
+  $("view-3d").onclick = toggle3d;
+  $("quality-3d").onclick = () => {
+    if (!view3d.api) return;
+    view3d.api.setQuality(view3d.api.quality() === "high" ? "low" : "high");
+    showQuality();
+  };
   $("zoom-follow").onclick = () => {
     if (!state.selected) return;
+    if (view3d.on) { view.follow = !view.follow; return; }
     view.follow = !view.follow;
     if (view.follow && view.zoom < 2) view.zoom = 3;
     clampView();
   };
   clampView();
+}
+
+function showQuality() {
+  const high = view3d.api && view3d.api.quality() === "high";
+  $("quality-3d").textContent = high ? "HQ" : "LQ";
+  $("quality-3d").classList.toggle("on", !!high);
+}
+
+// Switch between the 2D map and the 3D view; the first time, load three.js and build the scene.
+async function toggle3d() {
+  if (!state.header || view3d.loading) return;
+  const on = !view3d.on;
+  if (on && !view3d.api) {
+    $("view-3d").classList.add("busy");
+    view3d.loading = import("/static/viewer3d.js")
+      .then((m) => m.create({ state, view, TEAMS, CLASSES, PACK_MEDIC, PACK_FLAG, routeLeft, selectTroop, short, $,
+                              container: $("board3d") }))
+      .catch((err) => {
+        console.error(err);
+        addFeed(state.time, "info", "The 3D view could not start: it needs WebGL and internet access (three.js comes from a CDN)");
+        state.feedDirty = true;
+        return null;
+      });
+    view3d.api = await view3d.loading;
+    view3d.loading = null;
+    $("view-3d").classList.remove("busy");
+    if (!view3d.api) return;
+    showQuality();
+  }
+  view3d.on = on;
+  $("board3d").classList.toggle("hidden", !on);
+  canvas.classList.toggle("hidden", on);
+  $("zoom-controls").classList.toggle("is3d", on);
+  $("view-3d").textContent = on ? "2D" : "3D";
+  $("hint").textContent = on
+    ? "Click a troop to see its mind · drag: rotate · right drag: move · wheel: zoom · double click: follow"
+    : "Click a troop to see its mind · wheel: zoom · drag: move";
+  if (on) view3d.api.resize(); else { background = null; fit(); }
 }
 
 function troopAt(e) {

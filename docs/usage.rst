@@ -537,6 +537,57 @@ of its XMPP server.
    where it is to its goal, and the panel says how far it still has to go. The *All routes*
    switch shows the routes of every troop. Routes are also recorded in replays.
 
+   **The 3D view.** The *3D* button (or ``V``) shows the same match in 3D, with sunlight and
+   shadows, and back to the map with *2D*. Drag to turn the camera, drag with the right
+   button to move it, and use the wheel to get closer. Click a troop to select it (its mind
+   shows as in 2D), double click it to follow it, and double click the ground (or ⤢, or
+   ``0``) to see the whole map again. Names show when the camera is close, health bars a bit
+   further, and both always for the selected troop. *HQ* / *LQ* switches the graphics
+   quality: use *LQ* on slow computers or with many troops. The 3D view needs WebGL and
+   internet access: three.js comes from a CDN (jsDelivr) the first time the view opens.
+
+   The troops and packs are the models of the pyGOMAS Unity render (``pygomas/assets/models/``,
+   see its ``CREDITS.md``); without them, the view builds troops from simple shapes. To use
+   your own models, put glTF files
+   (``.glb``) and a ``manifest.json`` in a directory, and give it to the manager or to the
+   replay with ``--models <dir>`` (or the ``PYGOMAS_MODELS`` environment variable). The
+   viewer serves them at ``/models/``; a ``manifest.json`` in ``pygomas/assets/models/`` is
+   used when there is none.
+
+   ::
+
+       {
+         "troops": {
+           "soldier": "soldier.glb",
+           "medic": {"allied": "medic_allied.glb", "axis": "medic_axis.glb"},
+           "fieldops": {"allied": "fieldops_allied.glb", "axis": "fieldops_axis.glb"}
+         },
+         "tint": {"allied": "#ff7a5c", "axis": "#9ec0ff"},
+         "untinted": ["head", "gun"],
+         "packs": {"medic": "medkit.glb", "ammo": "ammo.glb"},
+         "pack_size": 0.55,
+         "height": 0.95,
+         "yaw": 90,
+         "clips": {"idle": "^Idle$", "walk": "^Walk$", "run": "^Run$", "fire": "^Firing$",
+                   "death": "^Die(Back|Front)$"}
+       }
+
+   * ``troops``: a file for each class (``soldier``, ``medic``, ``fieldops``), the same for
+     both teams or one for each (``allied`` / ``axis``). ``troops.allied``,
+     ``troops.axis`` and ``troops.default`` are used for a class with no file of its own.
+   * ``tint``: a colour multiplied over the materials of each team (to tell the teams
+     apart when they share a model), except the meshes whose names contain a word of
+     ``untinted``.
+   * ``packs``: models for the medic and ammo packs; ``pack_size`` is their width in cells.
+   * ``height``: the height of a troop in map cells (its feet at y = 0). ``yaw``: the turn,
+     in degrees, that makes the model look along +X (glTF models usually look along +Z).
+   * ``clips``: the names (regular expressions) of the animations to play while still,
+     walking, running, shooting and dying. By default, the first animation whose name
+     contains idle, walk, run, fire or shoot, and death or die.
+
+   Models from Unity can be exported to glTF with Unity's glTFast package, or converted
+   from FBX with FBX2glTF.
+
    To watch a recorded match (``pygomas manager --replay match.replay.gz``):
 
    ::

@@ -198,6 +198,15 @@ def cli():
 )
 @click.option("--no-web", is_flag=True, default=False, help="Do not start the web viewer.")
 @click.option(
+    "--models",
+    "models_dir",
+    default=None,
+    envvar="PYGOMAS_MODELS",
+    help="A directory with 3D models (glTF) and their manifest.json for the 3D view of the "
+    "web viewer (or the PYGOMAS_MODELS environment variable).",
+    type=click.Path(exists=True, file_okay=False),
+)
+@click.option(
     "--seed",
     default=None,
     type=int,
@@ -244,6 +253,7 @@ def manager(
     web_port,
     web_host,
     no_web,
+    models_dir,
     seed,
     rules_file,
     results_file,
@@ -278,7 +288,7 @@ def manager(
         render_host=render_host,
         xmpp_port=xmpp_port,
         replay_path=replay_path,
-        web_viewer=None if no_web else WebViewer(host=web_host, port=web_port),
+        web_viewer=None if no_web else WebViewer(host=web_host, port=web_port, models=models_dir),
         rules=rules,
         seed=seed,
         results_file=results_file,
@@ -609,7 +619,16 @@ def dump(ip, port, log):
     type=int,
 )
 @click.option("--web-host", default=DEFAULT_WEB_HOST, help="Address of the web viewer.")
-def replay(file, log, fps, maps, web_port, web_host):
+@click.option(
+    "--models",
+    "models_dir",
+    default=None,
+    envvar="PYGOMAS_MODELS",
+    help="A directory with 3D models (glTF) and their manifest.json for the 3D view of the "
+    "web viewer (or the PYGOMAS_MODELS environment variable).",
+    type=click.Path(exists=True, file_okay=False),
+)
+def replay(file, log, fps, maps, web_port, web_host, models_dir):
     """Watch a replay file (recorded with 'pygomas manager --replay FILE') in the browser.
 
     With --log, replay an old dump file with the pygame render instead.
@@ -632,7 +651,7 @@ def replay(file, log, fps, maps, web_port, web_host):
             )
         )
         try:
-            asyncio.run(serve_replay(file, web_host, web_port))
+            asyncio.run(serve_replay(file, web_host, web_port, models_dir))
         except KeyboardInterrupt:
             pass
         return
@@ -714,8 +733,8 @@ def help(ctx, subcommand):
         click.echo(subcommand_obj.get_help(ctx))
 
 
-async def serve_replay(path, host, port):
-    viewer = WebViewer.from_replay(path, host=host, port=port)
+async def serve_replay(path, host, port, models=None):
+    viewer = WebViewer.from_replay(path, host=host, port=port, models=models)
     try:
         await viewer.start()
     except OSError as e:
