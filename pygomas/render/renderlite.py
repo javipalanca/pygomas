@@ -292,7 +292,10 @@ class Render(object):
                 )
                 size_of_package = len(msg_to_send)
                 msg = struct.pack(">I", size_of_package) + msg_to_send
-                self.s.send(msg)
+                try:
+                    self.s.send(msg)
+                except OSError:  # never connected, or the manager is gone
+                    pass
 
                 logger.info("Closing...")
                 # Close socket
