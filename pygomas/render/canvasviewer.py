@@ -328,7 +328,7 @@ def main(address="localhost", port=8001, maps=None):
         if s:
             s.connect((address, port))
             rfile = s.makefile("r", -1)
-            wfile = s.makefile("w", 20)
+            wfile = s.makefile("w", 20, newline="\n")  # the protocol ends lines with \n, on Windows too
             data = rfile.readline()
 
             wfile.write("READY\n")
