@@ -166,6 +166,7 @@ def test_vector_length_and_inequality():
     assert abs(Vector3D(x=3, y=0, z=4)) == 5
     assert Vector3D(x=1, y=2, z=3) != Vector3D(x=1, y=2, z=4)
     assert not Vector3D(x=1, y=2, z=3) != Vector3D(x=1, y=2, z=3)
+    assert not Vector3D(x=1, y=2, z=3) == Vector3D(x=1, y=2, z=4)
 
 
 # ---------------------------------------------------------------------------- game modes
