@@ -88,3 +88,59 @@ def test_frames_for_a_slow_render_are_dropped():
     assert writer.written == [] and srv.dropped_frames == 1
     srv.send_msg_to_render_engine("task", TCP.COM, Msg.QUIT)  # control messages still go
     assert len(writer.written) == 1
+
+
+async def test_render_quits(render_server):
+    reader, writer = await connect(render_server)
+    writer.write(frame(msgpack.packb({Msg.TYPE: TCP.COM, Msg.BODY: Msg.QUIT})))
+    assert (await read_frame(reader))[Msg.BODY] == "Server: Connection Closed"
+    await wait_disconnected(reader)
+    writer.close()
+
+
+async def test_unknown_command_closes_the_connection(render_server):
+    reader, writer = await connect(render_server)
+    writer.write(frame(msgpack.packb({Msg.TYPE: TCP.COM, Msg.BODY: "what?"})))
+    await wait_disconnected(reader)
+    writer.close()
+
+
+async def test_render_asks_for_the_map_and_gets_frames(render_server):
+    reader, writer = await connect(render_server)
+    writer.write(frame(msgpack.packb({Msg.TYPE: TCP.MAP, Msg.BODY: ""})))
+    assert (await read_frame(reader)) == {Msg.TYPE: TCP.MAP, Msg.BODY: "map_arena"}
+    task = next(iter(render_server.clients))
+    assert render_server.is_ready(task)
+    await render_server.broadcast(TCP.AGL, {"agents": []})
+    assert (await read_frame(reader)) == {Msg.TYPE: TCP.AGL, Msg.BODY: {"agents": []}}
+    writer.close()
+    await wait_disconnected(reader)
+
+
+async def test_a_render_that_leaves_in_the_middle_of_a_message(render_server):
+    reader, writer = await connect(render_server)
+    writer.write(struct.pack(">I", 100) + b"short")
+    writer.write_eof()
+    await wait_disconnected(reader)
+    writer.close()
+
+
+async def test_broadcast_skips_renders_not_ready_and_survives_errors():
+    srv = Server(map_name="m")
+
+    class Broken(FakeWriter):
+        transport = None
+
+        async def drain(self):
+            raise ConnectionResetError("gone")
+
+        def write(self, data):
+            raise ConnectionResetError("gone")
+
+    waiting, broken = FakeWriter(), Broken()
+    srv.clients["waiting"] = (None, waiting, False)
+    srv.clients["broken"] = (None, broken, True)
+    await srv.broadcast(TCP.AGL, {"agents": []})
+    assert waiting.written == []
+    srv.send_msg_to_render_engine("nobody", TCP.COM, Msg.QUIT)  # unknown: ignored
+    await srv.stop()  # never started: nothing to stop

@@ -105,8 +105,13 @@ async def test_web_viewer_serves_a_replay(tmp_path):
                 lines = (await r.text()).splitlines()  # inflated by aiohttp
                 assert json.loads(lines[0])["format"] == replay.FORMAT
                 assert json.loads(lines[-1])["result"]["winner"] == TEAM_ALLIED
-            for asset in ("static/viewer.js", "static/viewer.css", "static/viewer3d.js", "assets/wall2.png",
-                          "assets/models/manifest.json"):
+            for asset in (
+                "static/viewer.js",
+                "static/viewer.css",
+                "static/viewer3d.js",
+                "assets/wall2.png",
+                "assets/models/manifest.json",
+            ):
                 async with session.get(viewer.url + asset) as r:
                     assert r.status == 200, asset
             async with session.get(viewer.url + "static/../../manager.py") as r:
@@ -215,3 +220,39 @@ async def test_a_replay_cannot_change_the_troop_speed(tmp_path):
                 assert r.status == 409
     finally:
         await viewer.stop()
+
+
+async def test_a_broken_replay_file_is_an_error(tmp_path):
+    path = tmp_path / "broken.replay.gz"
+    path.write_bytes(b"not gzip at all")
+    viewer = WebViewer.from_replay(str(path), port=0)
+    await viewer.start()
+    try:
+        async with aiohttp.ClientSession() as session:
+            async with session.get(viewer.url + "api/replay") as r:
+                assert r.status == 500 and "cannot read the replay" in await r.text()
+    finally:
+        await viewer.stop()
+
+
+async def test_stopping_lets_open_pages_get_the_end():
+    viewer = WebViewer(port=0)
+    await viewer.start()
+    async with aiohttp.ClientSession() as session:
+        async with session.ws_connect(viewer.url + "ws") as ws:
+            for _ in range(50):
+                await asyncio.sleep(0)
+            for i in range(20):
+                viewer.publish({"t": i, "agents": [], "packs": [], "events": []})
+            viewer.finish({"winner": None, "reason": "test", "time": 1})
+            stopping = asyncio.ensure_future(viewer.stop(grace=5))
+            got = []
+            while True:
+                msg = await ws.receive(timeout=5)
+                if msg.type != aiohttp.WSMsgType.TEXT:
+                    break
+                got.append(json.loads(msg.data)["type"])
+            await stopping
+    assert got[-1] == "end"
+    assert viewer._clients == set()
+    await viewer.stop()  # stopping twice does nothing
