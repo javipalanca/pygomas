@@ -162,7 +162,7 @@ def draw2():
             "1001": (255, 255, 255),
             "1002": (255, 255, 255),
             "1003": (255, 255, 0),
-        }.get(list(dins.items())[i][1]["type"], "X")
+        }.get(list(dins.items())[i][1]["type"], (200, 200, 200))  # unknown packs: grey
 
         pygame.draw.circle(screen, color, [posx, posy], 6)
         text = font.render(item_type, True, (0, 0, 0))
@@ -276,7 +276,8 @@ def loadMap(map_name):
     if maps_path is not None:
         path = f"{maps_path}{os.sep}{map_name}{os.sep}{map_name}"
     else:
-        this_dir, _ = os.path.split(__file__)
+        # the maps of pygomas are in pygomas/maps (this file is in pygomas/render)
+        this_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         path = f"{this_dir}{os.sep}maps{os.sep}{map_name}{os.sep}{map_name}"
 
     mapf = open(f"{path}.txt", "r")
@@ -305,7 +306,6 @@ def loadMap(map_name):
 
 
 def main(address="localhost", port=8001, maps=None):
-    global f
     global screen
     global font
     global maps_path
@@ -335,8 +335,9 @@ def main(address="localhost", port=8001, maps=None):
             wfile.close()
             in_loop = True
             while in_loop:
-                data = ""
                 data = rfile.readline()
+                if not data:  # the server closed the connection
+                    break
                 if "COM" in data[0:5]:
                     if "Accepted" in data:
                         pass
@@ -370,7 +371,6 @@ def main(address="localhost", port=8001, maps=None):
 
     finally:
         pygame.quit()
-        f.close()
 
 
 if __name__ == "__main__":

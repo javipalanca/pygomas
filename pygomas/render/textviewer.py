@@ -203,7 +203,8 @@ def load_map(map_name):
     if maps_path is not None:
         path = f"{maps_path}{os.sep}{map_name}{os.sep}{map_name}"
     else:
-        this_dir, _ = os.path.split(__file__)
+        # the maps of pygomas are in pygomas/maps (this file is in pygomas/render)
+        this_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         path = f"{this_dir}{os.sep}maps{os.sep}{map_name}{os.sep}{map_name}"
 
     mapf = open(f"{path}.txt", "r")
@@ -282,9 +283,10 @@ def main(address="localhost", port=8001, maps=None):
             wfile.write(bytes("READY\n", encoding="UTF-8"))
             loop = True
             while loop:
-                data = ""
                 data = rfile.readline()
-                data = str(data)
+                if not data:  # the server closed the connection
+                    break
+                data = data.decode("utf-8", "replace")
                 f.write("Server sent: %s\n" % (data))
                 if "COM" in data[0:5]:
                     if "Accepted" in data:
